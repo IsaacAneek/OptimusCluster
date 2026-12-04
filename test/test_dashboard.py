@@ -4,63 +4,42 @@ Verifies HTML template rendering, static mounts, and REST API endpoints includin
 """
 
 from fastapi.testclient import TestClient
+import importlib
+import json
+from types import SimpleNamespace
 import pytest
 
 from optimus.dashboard.app import app
 
 
 @pytest.fixture
-def client():
-    return TestClient(app)
+def client(monkeypatch, tmp_path):
+    from optimus.cluster import OptimusConfig
+    from optimus.sdk import Optimus
+    dashboard = importlib.import_module("optimus.dashboard.app")
+    config = OptimusConfig()
+    config.dataset.controller_storage = str(tmp_path / "datasets")
+    config.training.checkpoint_directory = str(tmp_path / "checkpoints")
+    config.scheduler.output_directory = str(tmp_path / "runs")
+    cluster = Optimus(config, allow_empty=True)
+    monkeypatch.setattr(dashboard, "cluster_instance", cluster)
+    monkeypatch.setattr(cluster.discovery_manager, "scan_lan_topology", lambda: [])
+    yield TestClient(app)
+    cluster.close()
 
 
-def test_dashboard_index_html(client):
-    """The index page is an Alpine.js app styled with Pico CSS and the Carbon-based theme."""
+def test_dashboard_index_and_bundled_assets(client):
+    import re
     response = client.get("/")
     assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    html = response.text
-    assert "Optimus" in html
-    assert 'x-data="dashboard"' in html
-    assert "/static/vendor/pico.min.css" in html
-    assert "/static/vendor/alpine.min.js" in html
-    assert "/static/theme.css" in html
-    assert "/static/app.js" in html
-
-
-def test_dashboard_static_assets_are_served_locally(client):
-    """Alpine, Pico and IBM Plex are vendored so the dashboard works on an offline LAN."""
-    for path, ctype in [
-        ("/static/vendor/alpine.min.js", "javascript"),
-        ("/static/vendor/pico.min.css", "css"),
-        ("/static/theme.css", "css"),
-        ("/static/app.js", "javascript"),
-        ("/static/vendor/fonts/ibm-plex-sans-400.woff2", "font"),
-        ("/static/vendor/fonts/ibm-plex-mono-400.woff2", "font"),
-    ]:
-        r = client.get(path)
-        assert r.status_code == 200, path
-        assert ctype in r.headers["content-type"], path
-        assert len(r.content) > 1000, path
-    # The old hand-written DOM script and stylesheet are gone
-    assert client.get("/static/main.js").status_code == 404
-    assert client.get("/static/style.css").status_code == 404
-
-
-def test_dashboard_views_declared(client):
-    """Navigation labels live in the Alpine component."""
-    js = client.get("/static/app.js").text
-    for label in ("Overview", "LAN Discovery", "Workers", "Scheduler", "Training Jobs", "Dataset Cache", "Checkpoints"):
-        assert label in js
-
-
-def test_dashboard_uses_only_three_theme_colors(client):
-    """Theme defines exactly paper/ink/primary; no other hex colors are introduced."""
-    import re
-
-    css = client.get("/static/theme.css").text
-    hexes = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", css))
-    assert hexes == {"#f4f4f4", "#161616", "#0f62fe"}
+    assert 'id="root"' in response.text
+    assert 'alpine' not in response.text
+    assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', response.text)
+    assert len(assets) >= 2
+    for path in assets:
+        assert client.get(path).status_code == 200
+    assert client.get('/static/fonts/ibm-plex-sans-400.woff2').status_code == 200
+    assert client.get('/static/app.js').status_code == 404
 
 
 def test_dashboard_api_overview(client):
@@ -117,3 +96,148 @@ def test_dashboard_api_checkpoints(client):
     assert isinstance(data["checkpoints"], list)
     assert "total_checkpoints" in data["summary"]
     assert "nodes_count" in data["summary"]
+
+
+def test_checkpoints_use_separate_controller_and_worker_paths(client, monkeypatch, tmp_path):
+    """A workstation mount path must never be sent to remote workers."""
+    from optimus.cluster import OptimusConfig, WorkerNodeConfig
+    from optimus.protocol.messages import CheckpointEntry, CheckpointListResponse
+
+    dashboard = importlib.import_module("optimus.dashboard.app")
+    checkpoint = tmp_path / "mounted" / "job-1" / "checkpoint-0002"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "metadata.json").write_text(json.dumps({"epoch": 2, "dataset_id": "cifar10"}))
+    (checkpoint / "model.pt").write_bytes(b"weights")
+    config = OptimusConfig()
+    config.training.checkpoint_directory = str(tmp_path / "mounted")
+    config.training.worker_checkpoint_directory = "/srv/checkpoints"
+    config.scheduler.output_directory = str(tmp_path / "runs")
+    config.workers = [WorkerNodeConfig(hostname="pi02.local")]
+    requested_paths = []
+
+    def list_checkpoints(checkpoint_dir, timeout):
+        requested_paths.append(checkpoint_dir)
+        return CheckpointListResponse(checkpoints=[CheckpointEntry(
+            job_id="job-1", checkpoint_name="checkpoint-0002", epoch=2)])
+
+    cluster = SimpleNamespace(config=config, client_manager=SimpleNamespace(
+        get_client=lambda *args: SimpleNamespace(list_checkpoints=list_checkpoints)))
+    monkeypatch.setattr(dashboard, "get_cluster", lambda: cluster)
+    data = client.get("/api/checkpoints").json()
+    assert requested_paths == ["/srv/checkpoints"]
+    assert data["summary"]["total_checkpoints"] == 1
+    assert data["nodes"][0]["checkpoint_dir"] == str(tmp_path / "mounted")
+    assert data["nodes"][1]["checkpoint_dir"] == "/srv/checkpoints"
+    assert "pi02.local" in data["checkpoints"][0]["verified_nodes"]
+    metadata = client.get("/api/checkpoints/job-1/checkpoint-0002/metadata")
+    assert metadata.status_code == 200
+    assert metadata.json()["epoch"] == 2
+
+
+def test_shared_dataset_is_visible_without_worker_cache(client, monkeypatch, tmp_path):
+    dashboard = importlib.import_module("optimus.dashboard.app")
+    dataset = tmp_path / "cifar10" / "v1"
+    (dataset / "cat").mkdir(parents=True)
+    (dataset / "cat" / "image.png").write_bytes(b"image")
+    (dataset / "manifest.json").write_text("{}")
+    config = SimpleNamespace(dataset=SimpleNamespace(controller_storage=str(tmp_path)))
+    monkeypatch.setattr(dashboard, "get_cluster", lambda: SimpleNamespace(config=config))
+    assert client.get("/api/datasets").json() == [
+        {"dataset_id": "cifar10", "version": "v1", "files": 1, "bytes": 5}]
+
+
+def test_cache_defaults_to_all_datasets_and_accepts_selection(client, monkeypatch):
+    dashboard = importlib.import_module("optimus.dashboard.app")
+    from optimus.protocol.messages import CacheSummaryResponse
+
+    queried = []
+    def summary(hostname, port, dataset_id, version):
+        queried.append((dataset_id, version))
+        return CacheSummaryResponse()
+
+    cluster = SimpleNamespace(
+        probe_manager=SimpleNamespace(get_all_states=lambda: [SimpleNamespace(hostname="pi02", port=45870)]),
+        cache_coordinator=SimpleNamespace(get_summary=summary))
+    monkeypatch.setattr(dashboard, "get_cluster", lambda: cluster)
+    assert client.get("/api/cache").status_code == 200
+    response = client.get("/api/cache?dataset_id=cifar10&version=v1")
+    assert queried == [("", ""), ("cifar10", "v1")]
+    assert response.json()[0]["dataset_id"] == "cifar10"
+    assert response.json()[0]["cached_files"] == 0
+
+
+def test_latest_checkpoint_uses_time_not_job_name(tmp_path):
+    import os
+    from optimus.dashboard.app import _scan_local_checkpoints
+
+    for name, modified in [("z-old-job", 100), ("a-new-job", 200)]:
+        checkpoint = tmp_path / name / "checkpoint-0000"
+        checkpoint.mkdir(parents=True)
+        model = checkpoint / "model.pt"
+        model.write_bytes(b"weights")
+        os.utime(model, (modified, modified))
+    checkpoints = _scan_local_checkpoints(str(tmp_path), str(tmp_path / "runs"))
+    assert [c["job_id"] for c in checkpoints] == ["a-new-job", "z-old-job"]
+
+
+def test_remote_only_checkpoints_are_listed(client, monkeypatch, tmp_path):
+    from optimus.cluster import OptimusConfig, WorkerNodeConfig
+    from optimus.protocol.messages import CheckpointEntry, CheckpointListResponse
+    dashboard = importlib.import_module('optimus.dashboard.app')
+    config = OptimusConfig()
+    config.training.checkpoint_directory = str(tmp_path / 'missing')
+    config.scheduler.output_directory = str(tmp_path / 'runs')
+    config.workers = [WorkerNodeConfig(hostname='pi02.local')]
+    response = CheckpointListResponse(checkpoints=[CheckpointEntry(job_id='isaac-run', checkpoint_name='checkpoint-0002', epoch=2, loss=.4, total_size_bytes=1048576, path='/srv/checkpoints/isaac-run/checkpoint-0002')])
+    cluster = SimpleNamespace(config=config, client_manager=SimpleNamespace(get_client=lambda *args: SimpleNamespace(list_checkpoints=lambda **kwargs: response)))
+    monkeypatch.setattr(dashboard, 'get_cluster', lambda: cluster)
+    data = client.get('/api/checkpoints').json()
+    assert data['summary']['total_checkpoints'] == 1
+    assert data['checkpoints'][0]['verified_nodes'] == ['pi02.local']
+    assert data['checkpoints'][0]['locations'][0]['hostname'] == 'pi02.local'
+
+
+def test_saved_jobs_and_worker_observations(client, monkeypatch, tmp_path):
+    from optimus.cluster import WorkerNodeConfig
+    dashboard = importlib.import_module('optimus.dashboard.app')
+    cluster = dashboard.get_cluster()
+    run = tmp_path / 'runs' / 'sdk-job'
+    run.mkdir(parents=True)
+    (run / 'job.json').write_text(json.dumps({'job_id':'sdk-job','status':2,'start_time':1,'world_size':2,'selected_nodes':[]}))
+    (run / 'config.json').write_text(json.dumps({'epochs':5}))
+    # An unavailable rank must not turn a saved running state into a confirmed run.
+    data = client.get('/api/jobs/observations').json()
+    assert data['jobs'][0]['stale'] is True
+    assert data['jobs'][0]['stoppable'] is False
+    cluster.config.workers = [WorkerNodeConfig(hostname='pi02')]
+    def request(*args, **kwargs):
+        return 200, {'jobs':[{'job_id':'sdk-job','status':2,'rank':0,'world_size':2,'epoch':3,'loss':.25}]}
+    monkeypatch.setattr(cluster.client_manager, 'get_client', lambda *args: SimpleNamespace(request=request))
+    job = client.get('/api/jobs').json()[0]
+    assert job['ranks'][0]['hostname'] == 'pi02'
+    assert job['config']['epochs'] == 5
+    assert job['stale'] is True
+    assert job['loss'] == .25
+
+
+def test_stop_requests_originating_controller_cancellation(client, monkeypatch, tmp_path):
+    dashboard = importlib.import_module('optimus.dashboard.app')
+    run = tmp_path / 'runs' / 'sdk-job'
+    run.mkdir(parents=True)
+    (run / 'job.json').write_text('{}')
+    async def jobs(cluster):
+        return {'jobs':[{'job_id':'sdk-job','stoppable':True}]}
+    monkeypatch.setattr(dashboard, 'collect_jobs', jobs)
+    assert client.post('/api/jobs/sdk-job/stop').status_code == 200
+    assert json.loads((run / 'cancel.json').read_text())['reason'] == 'Stopped from dashboard'
+
+
+def test_log_proxy_rejects_unconfigured_hosts(client):
+    assert client.get('/api/jobs/job1/logs?hostname=attacker&rank=0').status_code == 404
+
+
+def test_storage_reports_controller_without_workers(client):
+    result = client.get('/api/storage').json()
+    assert result[0]['role'] == 'Controller'
+    assert isinstance(result[0]['mounts'], list)
+    assert 'torch_version' in result[0]

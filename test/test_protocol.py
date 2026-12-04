@@ -247,3 +247,20 @@ def test_connection_refused_is_communication_error():
     client = WorkerClient("127.0.0.1", get_free_port(), timeout=0.5)
     with pytest.raises(WorkerCommunicationError):
         client.get_status()
+
+
+def test_worker_inventory_and_bounded_logs(worker):
+    from pathlib import Path
+    client = WorkerClient('127.0.0.1', worker.port, cluster_secret='s3cret')
+    assert client.request('GET', '/v1/jobs')[1] == {'jobs': []}
+    storage = client.request('GET', '/v1/storage')[1]
+    assert 'mounts' in storage and 'exports' in storage
+    log = Path(worker.executor.logs_dir) / 'test-job_rank0.log'
+    log.write_text('a' * 40000 + '\nlast line')
+    data = client.request('GET', '/v1/jobs/test-job/logs', query={'rank':0})[1]
+    assert data['truncated'] is True
+    assert data['text'].endswith('last line')
+    assert len(data['text']) == 32768
+    with pytest.raises(WorkerRequestError) as error:
+        client.request('GET', '/v1/jobs/..%2Fsecret/logs', query={'rank':0})
+    assert error.value.status == 400

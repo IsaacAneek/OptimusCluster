@@ -50,7 +50,7 @@ class ProbeManager:
         self,
         client_manager: WorkerClientManager,
         failure_threshold: int = 3,
-        probe_interval: float = 5.0,
+        probe_interval: float = 1.0,
     ):
         self.client_manager = client_manager
         self.failure_threshold = failure_threshold

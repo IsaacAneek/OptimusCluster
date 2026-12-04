@@ -52,7 +52,7 @@ class WorkerNodeConfig:
 @dataclass
 class CommunicationConfig:
     request_timeout: float = 3.0
-    probe_interval: float = 5.0
+    probe_interval: float = 1.0
     failure_threshold: int = 3
     max_message_size: int = 4194304  # 4 MiB
 
@@ -78,6 +78,8 @@ class TrainingConfig:
     backend: str = "gloo"
     checkpoint_directory: str = "/srv/checkpoints"
     checkpoint_nfs_export: str = "/srv/checkpoints"
+    # Optional override when the dashboard mounts checkpoints at another path.
+    worker_checkpoint_directory: str = ""
     max_restarts: int = 3
 
 

@@ -93,3 +93,20 @@ def test_executor_log_tail_includes_traceback(tmp_path):
     assert "ValueError: boom" in tail and "j_rank0.log" in tail
     assert tail.count("noise") < 30
     assert _log_tail(str(tmp_path / "missing.log")) == ""
+
+
+def test_dashboard_cancellation_stops_without_recovery(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from optimus.controller.job_manager import JobManager, JobRecord
+    from optimus.protocol.messages import JobState
+    manager = JobManager(scheduler=Mock(), launcher=Mock(), probe_manager=Mock(), client_manager=Mock(), runs_dir=str(tmp_path))
+    record = JobRecord(job_id='cancel-run',dataset_id='data',dataset_version='v1',world_size=1,status=JobState.JOB_RUNNING,selected_nodes=[{'hostname':'pi02','port':45870,'rank':0}])
+    directory=tmp_path / record.job_id
+    directory.mkdir()
+    (directory / 'cancel.json').write_text('{}')
+    assert manager._monitor_job_execution(record, SimpleNamespace(selected_nodes=[]), Mock(), .01) is False
+    assert record.status == JobState.JOB_STOPPED
+    manager.client_manager.get_client.return_value.stop_job.assert_called_once()
+    assert json.loads((directory/'job.json').read_text())['status'] == JobState.JOB_STOPPED

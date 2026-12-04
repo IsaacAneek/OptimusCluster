@@ -87,6 +87,14 @@ class JobManager:
 
         self._active_jobs: Dict[str, JobRecord] = {}
 
+    def _persist(self, record: JobRecord) -> None:
+        directory = os.path.join(self.runs_dir, record.job_id)
+        os.makedirs(directory, exist_ok=True)
+        temporary = os.path.join(directory, f"job.json.tmp.{os.getpid()}")
+        with open(temporary, "w") as stream:
+            json.dump(asdict(record), stream)
+        os.replace(temporary, os.path.join(directory, "job.json"))
+
     def get_job(self, job_id: str) -> Optional[JobRecord]:
         return self._active_jobs.get(job_id)
 
@@ -120,8 +128,18 @@ class JobManager:
             start_time=time.time(),
         )
         self._active_jobs[job_id] = record
+        # Keep records visible to the dashboard running in another process.
+        self._persist(record)
+        with open(os.path.join(self.runs_dir, job_id, "config.json"), "w") as stream:
+            json.dump(training_args, stream)
 
         while record.restart_count <= max_restarts:
+            if os.path.isfile(os.path.join(self.runs_dir, job_id, "cancel.json")):
+                self._stop_ddp_group(record)
+                record.status = JobState.JOB_STOPPED
+                record.completion_time = time.time()
+                self._persist(record)
+                return record
             try:
                 # 1. Schedule workers
                 logger.info(
@@ -159,6 +177,7 @@ class JobManager:
                     resume_checkpoint_path=latest_ckpt or "",
                 )
                 record.status = JobState.JOB_RUNNING
+                self._persist(record)
 
                 # 4. Monitor loop until complete or failed
                 job_finished = self._monitor_job_execution(
@@ -168,6 +187,13 @@ class JobManager:
                     poll_interval=poll_interval,
                 )
 
+                if os.path.isfile(os.path.join(self.runs_dir, job_id, "cancel.json")):
+                    self._stop_ddp_group(record)
+                    record.status = JobState.JOB_STOPPED
+                    record.completion_time = time.time()
+                if record.status == JobState.JOB_STOPPED:
+                    self._persist(record)
+                    return record
                 if job_finished:
                     self._finalize_completed_job(record, checkpoint_mgr, training_args)
                     return record
@@ -178,6 +204,7 @@ class JobManager:
                 self._stop_ddp_group(record)
                 record.status = JobState.JOB_FAILED
                 record.completion_time = time.time()
+                self._persist(record)
                 return record
 
             except Exception as e:
@@ -190,6 +217,11 @@ class JobManager:
             )
             self._stop_ddp_group(record)
 
+            if os.path.isfile(os.path.join(self.runs_dir, job_id, "cancel.json")):
+                record.status = JobState.JOB_STOPPED
+                record.completion_time = time.time()
+                self._persist(record)
+                return record
             record.restart_count += 1
             if record.restart_count > max_restarts:
                 logger.error(
@@ -204,6 +236,7 @@ class JobManager:
             )
             time.sleep(3.0)
 
+        self._persist(record)
         return record
 
     def _monitor_job_execution(
@@ -220,6 +253,13 @@ class JobManager:
         selected = sched_result.selected_nodes
         misses = {node.hostname: 0 for node in selected}
         while True:
+            cancel_path = os.path.join(self.runs_dir, record.job_id, "cancel.json")
+            if os.path.isfile(cancel_path):
+                self._stop_ddp_group(record)
+                record.status = JobState.JOB_STOPPED
+                record.completion_time = time.time()
+                self._persist(record)
+                return False
             time.sleep(poll_interval)
 
             # Check health probes
@@ -282,6 +322,8 @@ class JobManager:
                     logger.error(record.error_message)
                     return False
 
+            self._persist(record)
+
             # Check if all ranks completed
             if all_completed:
                 logger.info(f"All {len(selected)} ranks completed successfully")
@@ -338,4 +380,5 @@ class JobManager:
         with open(os.path.join(job_run_dir, "config.json"), "w") as f:
             json.dump(training_args, f, indent=2)
 
+        self._persist(record)
         logger.info(f"Job '{record.job_id}' finalized successfully in '{job_run_dir}'")

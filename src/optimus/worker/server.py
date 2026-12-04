@@ -34,6 +34,7 @@ from optimus.protocol.messages import (
     WorkerState,
 )
 from optimus.protocol.rest import CURRENT_PROTOCOL_VERSION, DEFAULT_MAX_MESSAGE_SIZE
+from optimus.worker.diagnostics import storage_inventory, log_tail
 from optimus.worker.executor import TrainingExecutor
 from optimus.worker.resource_info import ResourceCollector
 
@@ -282,6 +283,9 @@ class WorkerServer:
         self.routes.append(_Route(method.upper(), pattern, handler))
 
     def _register_default_routes(self) -> None:
+        self.register_route("GET", "/v1/storage", lambda req: (HTTPStatus.OK, storage_inventory()))
+        self.register_route("GET", rest.JOBS_PATH, self._handle_jobs)
+        self.register_route("GET", rest.JOBS_PATH + "/{job_id}/logs", self._handle_logs)
         self.register_route("GET", rest.STATUS_PATH, self._handle_status)
         self.register_route("GET", rest.RESOURCES_PATH, self._handle_resources)
         self.register_route("GET", rest.CACHE_SUMMARY_PATH, self._handle_cache_summary)
@@ -338,6 +342,24 @@ class WorkerServer:
     def _handle_checkpoints(self, req: Request):
         target_dir = req.q_str("checkpoint_dir") or "/srv/checkpoints"
         return HTTPStatus.OK, self._scan_checkpoints(target_dir, req.q_str("job_id"))
+
+    def _handle_jobs(self, req: Request):
+        record = self.executor.current_job
+        if record is None:
+            return HTTPStatus.OK, {"jobs": []}
+        status = self.executor.get_status(record.job_id, self.worker_id).to_dict()
+        status.update(dataset_id=record.dataset_id, dataset_version=record.dataset_version,
+                      world_size=record.world_size, start_time=record.start_time)
+        return HTTPStatus.OK, {"jobs": [status]}
+
+    def _handle_logs(self, req: Request):
+        try:
+            result = log_tail(self.executor.logs_dir, req.path_params["job_id"], req.q_int("rank"))
+            return HTTPStatus.OK, result
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "BAD_REQUEST", str(exc))
+        except OSError as exc:
+            raise ApiError(HTTPStatus.NOT_FOUND, "NOT_FOUND", str(exc))
 
     def _handle_job_submit(self, req: Request):
         submit: JobSubmit = req.json(JobSubmit)

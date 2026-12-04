@@ -14,17 +14,15 @@ import os
 import shutil
 import socket
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from pathlib import Path
+from optimus.worker.diagnostics import safe_component
+from optimus.dashboard.observability import collect_jobs, collect_storage
 from pydantic import BaseModel
 
-from optimus.cluster import OptimusConfig
 from optimus.protocol.messages import (
-    CheckpointEntry,
-    CheckpointListResponse,
-    JobState,
     WorkerState,
 )
 from optimus.discover import DiscoveryError, discover_and_write
@@ -32,8 +30,7 @@ from optimus.sdk import Optimus
 
 logger = logging.getLogger("optimus.dashboard")
 
-templates_dir = os.path.join(os.path.dirname(__file__), "templates")
-static_dir = os.path.join(os.path.dirname(__file__), "static")
+dist_dir = Path(__file__).parent / "dist"
 
 # Shared Optimus cluster instance
 cluster_instance: Optional[Optimus] = None
@@ -57,11 +54,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Optimus Cluster Dashboard", lifespan=lifespan)
 
-# Mount static and templates
-os.makedirs(templates_dir, exist_ok=True)
-os.makedirs(static_dir, exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
-templates = Jinja2Templates(directory=templates_dir)
+# Vite bundles all dependencies and fonts for offline LAN operation.
+app.mount("/static", StaticFiles(directory=str(dist_dir), check_dir=False), name="static")
 
 
 class ScheduleRequest(BaseModel):
@@ -81,13 +75,16 @@ def get_cluster() -> Optimus:
     return cluster_instance
 
 
-@app.get("/", response_class=HTMLResponse)
-async def index_page(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html")
+@app.get("/")
+def index_page():
+    index = dist_dir / "index.html"
+    if not index.is_file():
+        raise HTTPException(status_code=503, detail="Dashboard is not built. Run npm ci && npm run build in dashboard/.")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/overview")
-async def get_overview():
+def get_overview():
     cluster = get_cluster()
     states = cluster.probe_manager.get_all_states()
     avail = sum(1 for s in states if s.state == WorkerState.AVAILABLE)
@@ -120,7 +117,8 @@ async def get_overview():
             pass
 
     return {
-        "controller_hostname": cluster.config.controller.hostname,
+        "controller_hostname": socket.gethostname(),
+        "configured_controller": cluster.config.controller.hostname,
         "total_workers": len(states),
         "available_workers": avail,
         "busy_workers": busy,
@@ -215,8 +213,41 @@ async def scan_lan():
     }
 
 
+@app.get("/api/datasets")
+async def get_datasets():
+    """List shared dataset versions independently of worker cache contents."""
+    root = get_cluster().config.dataset.controller_storage
+
+    def scan():
+        datasets = []
+        if not os.path.isdir(root):
+            return datasets
+        for dataset_id in sorted(os.listdir(root)):
+            dataset_root = os.path.join(root, dataset_id)
+            if not os.path.isdir(dataset_root):
+                continue
+            for version in sorted(os.listdir(dataset_root)):
+                version_root = os.path.join(dataset_root, version)
+                if not os.path.isdir(version_root):
+                    continue
+                files, size = 0, 0
+                for folder, _, names in os.walk(version_root):
+                    for name in names:
+                        if name == "manifest.json" or name.startswith("."):
+                            continue
+                        path = os.path.join(folder, name)
+                        if os.path.isfile(path):
+                            files += 1
+                            size += os.path.getsize(path)
+                datasets.append({"dataset_id": dataset_id, "version": version,
+                                 "files": files, "bytes": size})
+        return datasets
+
+    return await asyncio.get_running_loop().run_in_executor(None, scan)
+
+
 @app.get("/api/cache")
-async def get_cache_info(dataset_id: str = "animals", version: str = "v1"):
+def get_cache_info(dataset_id: str = "", version: str = ""):
     cluster = get_cluster()
     states = cluster.probe_manager.get_all_states()
     results = []
@@ -261,34 +292,49 @@ async def schedule_workers(req: ScheduleRequest):
 
 @app.get("/api/jobs")
 async def get_jobs():
+    return (await collect_jobs(get_cluster()))["jobs"]
+
+
+@app.get("/api/jobs/observations")
+async def get_job_observations():
+    return await collect_jobs(get_cluster())
+
+
+@app.get("/api/storage")
+async def get_storage():
+    return await collect_storage(get_cluster())
+
+
+@app.get("/api/jobs/{job_id}/logs")
+async def get_job_logs(job_id: str, hostname: str, rank: int = 0):
     cluster = get_cluster()
-    jobs = cluster.job_manager.list_jobs()
-    return [
-        {
-            "job_id": j.job_id,
-            "dataset_id": j.dataset_id,
-            "dataset_version": j.dataset_version,
-            "world_size": j.world_size,
-            "status": JobState.Name(j.status),
-            "epoch": j.epoch,
-            "global_step": j.global_step,
-            "loss": round(j.loss, 4),
-            "restarts": j.restart_count,
-            "selected_nodes": j.selected_nodes,
-        }
-        for j in jobs
-    ]
+    if not safe_component(job_id) or rank < 0:
+        raise HTTPException(400, "Invalid job ID or rank")
+    worker = next((w for w in cluster.config.workers if w.enabled and w.hostname == hostname), None)
+    if worker is None:
+        raise HTTPException(404, "Worker is not configured")
+    from optimus.protocol.rest import job_path
+    try:
+        client = cluster.client_manager.get_client(worker.hostname, worker.port)
+        _, data = await asyncio.to_thread(client.request, "GET", job_path(job_id) + "/logs", query={"rank": rank}, timeout=3)
+        return data
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
 
 
 @app.post("/api/jobs/{job_id}/stop")
 async def stop_job(job_id: str):
     cluster = get_cluster()
-    job = cluster.job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    cluster.job_manager._stop_ddp_group(job)
-    job.status = JobState.JOB_STOPPED
-    return {"status": "ok", "message": f"Job {job_id} stopped"}
+    if not safe_component(job_id):
+        raise HTTPException(400, "Invalid job ID")
+    jobs = (await collect_jobs(cluster))["jobs"]
+    job = next((j for j in jobs if j["job_id"] == job_id), None)
+    if not job or not job.get("stoppable"):
+        raise HTTPException(409, "This job cannot be stopped from this controller. Its originating controller must share the run directory.")
+    directory = Path(cluster.config.scheduler.output_directory) / job_id
+    # Originating JobManager sees the cancellation and stops the group without restarting.
+    await asyncio.to_thread((directory / "cancel.json").write_text, json.dumps({"reason": "Stopped from dashboard"}))
+    return {"status": "requested", "message": "Cancellation requested; awaiting originating controller"}
 
 
 def _scan_local_checkpoints(base_dir: str, runs_dir: str) -> List[Dict[str, Any]]:
@@ -396,12 +442,13 @@ def _scan_local_checkpoints(base_dir: str, runs_dir: str) -> List[Dict[str, Any]
                     "verified_nodes": [],
                 })
 
-    results.sort(key=lambda x: (x["job_id"], x["epoch"]), reverse=True)
+    results.sort(key=lambda x: (x["mtime"], x["job_id"], x["epoch"]), reverse=True)
     return results
 
 
 async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
     base_dir = cluster.config.training.checkpoint_directory or "/srv/checkpoints"
+    worker_dir = cluster.config.training.worker_checkpoint_directory or base_dir
     runs_dir = cluster.config.scheduler.output_directory or "./runs"
     loop = asyncio.get_event_loop()
 
@@ -411,7 +458,7 @@ async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
     )
 
     nodes_data = []
-    controller_host = cluster.config.controller.hostname or socket.gethostname()
+    controller_host = socket.gethostname()
 
     controller_avail_gb = 0
     try:
@@ -444,7 +491,7 @@ async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
             "role": "Worker",
             "status": "UNAVAILABLE",
             "accessible": False,
-            "checkpoint_dir": base_dir,
+            "checkpoint_dir": worker_dir,
             "disk_available_gb": 0,
             "checkpoints_count": 0,
         }
@@ -452,7 +499,7 @@ async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
         try:
             client = cluster.client_manager.get_client(hostname, port)
             c_resp = await loop.run_in_executor(
-                None, lambda: client.list_checkpoints(checkpoint_dir=base_dir, timeout=2.5)
+                None, lambda: client.list_checkpoints(checkpoint_dir=worker_dir, timeout=2.5)
             )
 
             if c_resp:
@@ -463,19 +510,32 @@ async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
                     c_resp.disk_available_bytes / (1024 * 1024 * 1024)
                 )
                 node_info["checkpoints_count"] = len(c_resp.checkpoints)
+                if c_resp.error_message:
+                    node_info["error_message"] = c_resp.error_message
                 worker_ckpts_by_node[hostname] = c_resp.checkpoints
         except Exception as e:
             node_info["error_message"] = str(e)
 
         nodes_data.append(node_info)
 
-    # Correlate verified_nodes for each checkpoint
-    for ckpt in controller_ckpts:
-        verified = [controller_host]
-        for w_host, w_list in worker_ckpts_by_node.items():
-            if any(c.job_id == ckpt["job_id"] and c.checkpoint_name == ckpt["checkpoint_name"] for c in w_list):
-                verified.append(w_host)
-        ckpt["verified_nodes"] = verified
+    # Union inventories: remote-only checkpoints must remain visible.
+    merged = {(c["job_id"], c["checkpoint_name"]): c for c in controller_ckpts}
+    for checkpoint in controller_ckpts:
+        checkpoint["verified_nodes"] = [controller_host]
+        checkpoint["locations"] = [{"hostname": controller_host, "path": checkpoint["path"]}]
+    for hostname, entries in worker_ckpts_by_node.items():
+        for entry in entries:
+            key = (entry.job_id, entry.checkpoint_name)
+            if key not in merged:
+                checkpoint = entry.to_dict()
+                checkpoint.update(model_size_mb=round(entry.model_size_bytes / 1048576, 2),
+                                  total_size_mb=round(entry.total_size_bytes / 1048576, 2),
+                                  saved_by_node="Unknown", participating_nodes=[], verified_nodes=[], locations=[],
+                                  created_at=datetime.datetime.fromtimestamp(entry.mtime).isoformat() if entry.mtime else "-")
+                merged[key] = checkpoint
+            merged[key]["verified_nodes"].append(hostname)
+            merged[key]["locations"].append({"hostname": hostname, "path": entry.path})
+    controller_ckpts = sorted(merged.values(), key=lambda c: c["mtime"], reverse=True)
 
     total_size_mb = sum(c["total_size_mb"] for c in controller_ckpts)
 
@@ -505,6 +565,8 @@ async def get_checkpoints():
 async def get_checkpoint_metadata(job_id: str, checkpoint_name: str):
     cluster = get_cluster()
     base_dir = cluster.config.training.checkpoint_directory or "/srv/checkpoints"
+    if not safe_component(job_id) or not safe_component(checkpoint_name):
+        raise HTTPException(400, "Invalid checkpoint identifier")
     meta_path = os.path.join(base_dir, job_id, checkpoint_name, "metadata.json")
     if not os.path.isfile(meta_path):
         raise HTTPException(status_code=404, detail="Checkpoint metadata not found")

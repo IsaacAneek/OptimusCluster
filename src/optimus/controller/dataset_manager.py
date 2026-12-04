@@ -24,7 +24,8 @@ class DatasetManager:
 
     def __init__(self, storage_root: str = "/srv/datasets"):
         self.storage_root = os.path.abspath(storage_root)
-        os.makedirs(self.storage_root, exist_ok=True)
+        # Read-only dashboards must start even before storage is provisioned.
+        # prepare_dataset creates the destination when a write is requested.
 
     def get_dataset_version_dir(self, dataset_id: str, version: str) -> str:
         return os.path.join(self.storage_root, dataset_id, version)
