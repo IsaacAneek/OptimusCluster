@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -128,5 +129,15 @@ def create_router(manager):
             return manager.operation(operation_id)
         except OnboardingError:
             raise HTTPException(404, "Provisioning operation not found.")
+
+    @router.get("/operations/{operation_id}/nodes/{ip}/log")
+    def operation_log(operation_id: str, ip: str):
+        try:
+            path = manager.log_path(operation_id, ip)
+            if not path.is_file():
+                raise OnboardingError("No output has been recorded for this node yet.")
+            return FileResponse(path, media_type="text/plain", filename=f"{ip}-installation.log")
+        except OnboardingError as exc:
+            raise HTTPException(404, str(exc))
 
     return router

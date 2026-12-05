@@ -3,7 +3,6 @@
 from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime, timezone
-import ipaddress
 import os
 from pathlib import Path
 import secrets
@@ -91,36 +90,6 @@ def preferred_address(ip, name=""):
     return ip
 
 
-def storage_address(data, local_address, warnings):
-    server = data["dataset"]["nfs_server"]
-    if not server:
-        return local_address
-    try:
-        ipaddress.ip_address(server)
-    except ValueError:
-        if not resolves(server):
-            warnings.append(
-                f"NFS server {server} is not currently resolvable; preserved its configured identity."
-            )
-        return server
-    # Historical address -> hostname is a migration of identity, not a change of server.
-    historical = next(
-        (
-            h.get("hostname")
-            for h in data.get("hosts", [])
-            if h.get("ip") == server and h.get("hostname") != server
-        ),
-        None,
-    )
-    if historical and resolves(historical):
-        return historical
-    candidate = preferred_address(server)
-    if candidate == server:
-        warnings.append(
-            f"NFS server remains {server}; no verified hostname was found. Existing NFS mounts are not changed by config generation."
-        )
-    return candidate
-
 
 class ConfigStore:
     def __init__(self, path=None):
@@ -156,7 +125,9 @@ class ConfigStore:
                 else socket.gethostname()
             )
             data["controller"]["hostname"] = local_name
-            data["dataset"]["nfs_server"] = storage_address(data, local_name, warnings)
+            # Generation deliberately establishes this controller as the default
+            # storage host, including when migrating a config from another PC.
+            data["dataset"]["nfs_server"] = local_name
             target = data["discovery"]["subnet_override"] or network["subnet"]
             result = None
             if target:

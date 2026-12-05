@@ -97,13 +97,35 @@ async def collect_jobs(cluster):
 
 
 async def collect_storage(cluster):
+    from optimus.dashboard.nfs import exports, command
     local = await asyncio.to_thread(storage_inventory)
     local.update(hostname=cluster.config.controller.hostname, role='Controller', error=None)
+    async def fallback(data, host):
+        if not data.get('exports') or data.get('error') or any('export' in e.lower() for e in data.get('errors', [])):
+            report = await asyncio.to_thread(exports, host)
+            data['exports'] = report['exports'] or data.get('exports', [])
+            data['exports_source'] = report['exports_source']
+            if report['fallback_error']:
+                data.setdefault('errors', []).append(report['fallback_error'])
+        else:
+            data['exports_source'] = 'worker API'
+        return data
     async def query(worker):
         try:
             client = cluster.client_manager.get_client(worker.hostname, worker.port)
             _, data = await asyncio.to_thread(client.request, 'GET', '/v1/storage', timeout=2.5)
-            return dict(data, hostname=worker.hostname, role='Worker', error=None)
+            data = dict(data, hostname=worker.hostname, role='Worker', error=None)
         except Exception as exc:
-            return dict(hostname=worker.hostname, role='Worker', mounts=[], exports=[], errors=[], error=str(exc))
-    return [local, *await asyncio.gather(*(query(w) for w in cluster.config.workers if w.enabled))]
+            data = dict(hostname=worker.hostname, role='Worker', mounts=[], exports=[], errors=[], error=str(exc))
+        return await fallback(data, worker.hostname)
+    local, workers = await asyncio.gather(fallback(local, 'localhost'), asyncio.gather(*(query(w) for w in cluster.config.workers if w.enabled)))
+    # nfsstat reports this machine's statistics, never remote export listings.
+    stats, stats_error = await asyncio.to_thread(command, ['nfsstat', '--mounts'])
+    local['nfs_statistics'] = stats[-65536:]
+    if stats_error:
+        local['errors'].append(stats_error)
+    results = [local, *workers]
+    server = cluster.config.dataset.nfs_server
+    if server and server not in {n['hostname'] for n in results}:
+        results.append(await fallback(dict(hostname=server, role='Storage server', mounts=[], exports=[], errors=[], error=None), server))
+    return results

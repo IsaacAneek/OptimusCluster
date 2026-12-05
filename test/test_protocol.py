@@ -146,6 +146,19 @@ def test_auth_required(worker):
     assert ei.value.status == 401 and ei.value.error_code == "UNAUTHORIZED"
 
 
+def test_node_logs_require_auth_and_limit_sources(worker, tmp_path):
+    worker.executor.logs_dir = str(tmp_path)
+    (tmp_path / 'job1_rank0.log').write_text('epoch 1 finished\n')
+    status, _, _ = raw_request(worker.port, 'GET', '/v1/logs')
+    assert status == 401
+    status, _, body = raw_request(worker.port, 'GET', '/v1/logs?source=job1_rank0.log', headers=auth())
+    assert status == 200
+    assert json.loads(body)['text'] == 'epoch 1 finished\n'
+    status, _, _ = raw_request(worker.port, 'GET', '/v1/logs?source=../config.yaml', headers=auth())
+    assert status == 400
+
+
+
 def test_version_mismatch_rejected(worker):
     headers = {**auth(), rest.PROTOCOL_VERSION_HEADER: "99"}
     status, _, body = raw_request(worker.port, "GET", "/v1/status", headers=headers)

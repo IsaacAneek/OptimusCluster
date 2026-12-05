@@ -679,12 +679,7 @@ export function StorageView() {
               </h3>
               <span>{n.role}</span>
             </div>
-            {n.error ? (
-              <Notice tone="error">
-                {n.error} · Update the worker daemon to enable storage
-                inventory.
-              </Notice>
-            ) : (
+            {n.error && <Notice tone="error">{n.error} · API inventory unavailable; export fallback results are shown below.</Notice>}
               <>
                 <Table
                   headers={[
@@ -717,7 +712,7 @@ export function StorageView() {
                         <code>{e.path}</code>
                       </td>
                       <td className="wrap">{e.clients}</td>
-                      <td>Active server export</td>
+                      <td>{n.exports_source ?? "API inventory"}</td>
                     </tr>
                   ))}
                 </Table>
@@ -729,8 +724,8 @@ export function StorageView() {
                 {n.errors.map((e) => (
                   <Notice key={e}>{e}</Notice>
                 ))}
+                {n.nfs_statistics && <details className="inset"><summary>Local NFS mount statistics (nfsstat)</summary><pre>{n.nfs_statistics}</pre></details>}
               </>
-            )}
           </div>
         ))}
       </Panel>

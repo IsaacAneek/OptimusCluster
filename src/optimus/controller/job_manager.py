@@ -11,7 +11,6 @@ import os
 import shutil
 import time
 from typing import Any, Dict, List, Optional
-import torch
 
 from optimus.controller.checkpoint import CheckpointManager
 from optimus.controller.communication import WorkerClientManager

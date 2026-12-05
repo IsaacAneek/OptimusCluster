@@ -78,3 +78,10 @@ it("Probe Nodes probes known workers without regenerating configuration", async 
     vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/config/generate"),
   ).toBe(false);
 });
+
+it("guides startup to Generate config.yaml without starting an operation", async () => {
+  render(<App />);
+  await screen.findByText("Start with Generate config.yaml");
+  expect(screen.getByRole("button", { name: "Generate config.yaml" }).className).toContain("generate-highlight");
+  expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method || options.method === "GET")).toBe(true);
+});

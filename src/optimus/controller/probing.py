@@ -95,6 +95,7 @@ class ProbeManager:
         client = self.client_manager.get_client(hostname, port)
         now = time.time()
         node_state.last_probe_time = now
+        was_unavailable = node_state.state == WorkerState.UNAVAILABLE
 
         try:
             if not probe_only:
@@ -124,16 +125,21 @@ class ProbeManager:
                     node_state.last_success_time = now
                     node_state.last_error = None
 
+            if was_unavailable:
+                logger.info("Worker %s:%s recovered (%s)", hostname, port,
+                            WorkerState.Name(node_state.state))
+
         except Exception as ex:
             with self._lock:
                 node_state.consecutive_failures += 1
                 node_state.last_error = str(ex)
                 if node_state.consecutive_failures >= self.failure_threshold:
                     node_state.state = WorkerState.UNAVAILABLE
-                    logger.warning(
-                        f"Worker {hostname}:{port} marked UNAVAILABLE after "
-                        f"{node_state.consecutive_failures} failed probes. Last error: {ex}"
-                    )
+                    if not was_unavailable:
+                        logger.warning(
+                            "Worker %s:%s marked UNAVAILABLE after %s failed probes. Last error: %s",
+                            hostname, port, node_state.consecutive_failures, ex,
+                        )
                 else:
                     logger.debug(
                         f"Worker {hostname}:{port} probe failed ({node_state.consecutive_failures}/"

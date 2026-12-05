@@ -188,3 +188,18 @@ it("keeps completed operation history visible after returning to discovery", asy
       .mock.calls.filter(([url]) => String(url).includes("/candidates")).length,
   ).toBe(1);
 });
+
+it("shows the actual failed command output in a node workflow", async () => {
+  vi.mocked(fetch).mockImplementation(url => respond(String(url).includes("/operations/") ? {
+    id: "failed-op", status: "failed", nodes: [{ ip: "10.0.0.2", hostname: "pi03", status: "failed",
+      steps: { ssh: "completed", preflight: "completed", dependencies: "failed" },
+      error: "pip exited 1: No matching distribution found for torch", log_text: "Collecting torch\nERROR: No matching distribution",
+      step_output: { dependencies: "Collecting torch\nERROR: No matching distribution" },
+    }],
+  } : { hosts: [], last_operation: "failed-op" }));
+  render(<DiscoveryView onScan={() => {}} />);
+  await screen.findByText("pip exited 1: No matching distribution found for torch");
+  expect(screen.getByLabelText("pi03 Dependencies: failed")).toBeTruthy();
+  expect(screen.getByLabelText("pi03 · Dependencies").textContent).toContain("ERROR: No matching distribution");
+  expect(screen.getByRole("link", { name: "Download log" }).getAttribute("href")).toContain("/nodes/10.0.0.2/log");
+});

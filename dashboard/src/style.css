@@ -28,6 +28,50 @@
   --red-border: color-mix(in srgb, var(--red) 25%, white);
   --ink: #243449;
 }
+.generate-highlight {
+  box-shadow: 0 0 0 4px var(--primary-soft), 0 0 0 6px color-mix(in srgb, var(--blue) 35%, white);
+}
+.setup-guide {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 22px;
+  margin-bottom: 24px;
+  background: var(--primary-soft);
+  border: 1px solid color-mix(in srgb, var(--blue) 25%, white);
+  border-radius: 10px;
+  color: var(--blue);
+}
+.setup-guide p { color: var(--ink); margin-top: 4px; }
+.workflow-node { border: 1px solid var(--border); border-radius: 10px; margin: 20px; overflow: hidden; }
+.workflow-heading { display: flex; align-items: center; justify-content: space-between; padding: 20px; background: var(--primary-surface); }
+.workflow-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); }
+.workflow-steps { padding: 12px; border-right: 1px solid var(--border); }
+.workflow-step { display: flex; width: 100%; align-items: center; gap: 10px; padding: 12px; text-align: left; border-radius: 6px; background: transparent; color: var(--muted); }
+.workflow-step span { flex: 1; }
+.workflow-step small { display: block; font-size: .75rem; }
+.workflow-step.selected { background: var(--primary-soft); color: var(--blue); }
+.workflow-step.running, .workflow-step.completed svg { color: var(--blue); }
+.workflow-step.failed, .workflow-step.failed small { color: var(--red); }
+.workflow-step:hover { background: var(--primary-surface); }
+.installation-error { margin: 0; padding: 0; background: transparent; color: inherit; max-height: 160px; }
+.log-console { min-width: 0; background: #101b2b; color: #dce3ec; }
+.console-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid #243449; font-size: .8rem; }
+.console-toolbar > span, .console-toolbar > div, .console-toolbar label { display: flex; align-items: center; gap: 10px; }
+.console-toolbar .text-button { color: #dce3ec; font-size: .8rem; }
+.log-console pre { margin: 0; border-radius: 0; background: transparent; color: inherit; min-height: 280px; max-height: 520px; font-size: .78rem; white-space: pre-wrap; }
+.console-note { padding: 8px 18px; font-size: .75rem; color: #adbdcf; }
+.monitor-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); }
+.monitor-nodes { border-right: 1px solid var(--border); padding: 12px; }
+.monitor-nodes button { display: grid; gap: 7px; width: 100%; padding: 14px; text-align: left; background: transparent; border-radius: 7px; overflow-wrap: anywhere; }
+.monitor-nodes button.selected { background: var(--primary-soft); color: var(--blue); }
+.monitor-output { min-width: 0; padding: 18px; }
+.monitor-output .toolbar { flex-wrap: wrap; margin-bottom: 18px; }
+@media (max-width: 900px) {
+  .workflow-layout, .monitor-layout { grid-template-columns: minmax(0, 1fr); }
+  .workflow-steps, .monitor-nodes { border-right: 0; border-bottom: 1px solid var(--border); }
+}
+@media (prefers-reduced-motion: reduce) { .spin { animation: none !important; } }
 * {
   box-sizing: border-box;
 }

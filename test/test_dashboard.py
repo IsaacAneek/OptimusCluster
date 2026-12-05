@@ -60,6 +60,13 @@ def test_dashboard_api_workers(client):
     assert isinstance(workers, list)
 
 
+def test_monitoring_limits_log_requests_to_configured_nodes(client):
+    nodes = client.get('/api/monitoring').json()['nodes']
+    assert nodes[0]['role'] == 'Controller'
+    assert client.get('/api/monitoring/logs?hostname=attacker').status_code == 404
+    assert client.get('/api/monitoring/logs', params={'hostname': nodes[0]['hostname'], 'source': '../secret'}).status_code == 400
+
+
 def test_dashboard_api_discovery(client):
     """Verifies the /api/discovery endpoint returns discovered LAN host array."""
     response = client.get("/api/discovery")

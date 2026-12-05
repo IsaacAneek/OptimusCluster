@@ -119,6 +119,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
     server_version = "optimusd"
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
     # Route every verb through one dispatcher
     def do_GET(self):
         self._dispatch("GET")
@@ -153,6 +159,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._handle(worker, method)
         except ApiError as e:
             self._send_error(e.status, e.code, e.message)
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
         except Exception as ex:  # pragma: no cover - defensive
             logger.exception(f"Error handling {method} {self.path}: {ex}")
             self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", str(ex))
@@ -289,6 +297,7 @@ class WorkerServer:
 
     def _register_default_routes(self) -> None:
         self.register_route("GET", "/v1/storage", lambda req: (HTTPStatus.OK, storage_inventory()))
+        self.register_route("GET", "/v1/logs", self._handle_node_logs)
         self.register_route("GET", rest.JOBS_PATH, self._handle_jobs)
         self.register_route("GET", rest.JOBS_PATH + "/{job_id}/logs", self._handle_logs)
         self.register_route("GET", rest.STATUS_PATH, self._handle_status)
@@ -361,6 +370,15 @@ class WorkerServer:
         try:
             result = log_tail(self.executor.logs_dir, req.path_params["job_id"], req.q_int("rank"))
             return HTTPStatus.OK, result
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "BAD_REQUEST", str(exc))
+        except OSError as exc:
+            raise ApiError(HTTPStatus.NOT_FOUND, "NOT_FOUND", str(exc))
+
+    def _handle_node_logs(self, req: Request):
+        from optimus.monitoring import node_logs
+        try:
+            return HTTPStatus.OK, node_logs(self.executor.logs_dir, req.q_str("source", "daemon"))
         except ValueError as exc:
             raise ApiError(HTTPStatus.BAD_REQUEST, "BAD_REQUEST", str(exc))
         except OSError as exc:

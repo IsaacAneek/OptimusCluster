@@ -70,7 +70,7 @@ def network(monkeypatch):
     return state
 
 
-def test_generation_migrates_detected_network_and_preserves_identity(tmp_path, network):
+def test_generation_uses_current_controller_for_nfs_and_preserves_workers(tmp_path, network):
     path = tmp_path / "config.yaml"
     data = asdict(OptimusConfig())
     data["cluster"]["secret"] = "keep-secret"
@@ -87,7 +87,7 @@ def test_generation_migrates_detected_network_and_preserves_identity(tmp_path, n
     assert loaded.discovery.subnet == "192.168.0.0/24"
     assert loaded.discovery.subnet_override == ""
     assert loaded.controller.hostname == "controller.local"
-    assert loaded.dataset.nfs_server == "isaac.local"
+    assert loaded.dataset.nfs_server == "controller.local"
     assert loaded.cluster.secret == "keep-secret"
     assert (
         loaded.workers[0].hostname == "pi02.local"
@@ -221,7 +221,7 @@ def test_sdk_reload_updates_all_live_consumers(tmp_path):
         cluster.close()
 
 
-def test_backend_startup_generates_canonical_file(tmp_path, network, monkeypatch):
+def test_backend_startup_does_not_generate_scan_or_probe(tmp_path, network, monkeypatch):
     from optimus.dashboard import app as dashboard
     from fastapi.testclient import TestClient
 
@@ -235,9 +235,17 @@ def test_backend_startup_generates_canonical_file(tmp_path, network, monkeypatch
     monkeypatch.setattr(
         "optimus.controller.probing.ProbeManager.start_probing_loop", lambda self: None
     )
+    before = path.read_bytes()
+    scan = Mock(side_effect=AssertionError("Startup must not scan"))
+    monkeypatch.setattr(discover, "run_discovery", scan)
     with TestClient(dashboard.app) as client:
+        assert dashboard.cluster_instance is None
+        assert client.get("/").status_code == 200
+        assert dashboard.cluster_instance is None
         loaded = OptimusConfig.load(path)
-        assert loaded.network.gateway == "192.168.0.254"
+        assert loaded.network.gateway == ""
+        assert path.read_bytes() == before
+        scan.assert_not_called()
         response = client.get("/api/config")
         assert response.status_code == 200
         assert "cluster" not in response.json()

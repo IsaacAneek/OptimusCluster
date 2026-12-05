@@ -5,6 +5,8 @@ and unified scheduling.
 Hosted on the controller node only.
 """
 
+from __future__ import annotations
+
 import asyncio
 from contextlib import asynccontextmanager
 import datetime
@@ -13,6 +15,8 @@ import logging
 import os
 import shutil
 import socket
+import threading
+from urllib.parse import urlencode
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -27,7 +31,6 @@ from optimus.protocol.messages import (
     JobState,
 )
 from optimus.discover import DiscoveryError, discover_and_write
-from optimus.sdk import Optimus
 from optimus.configuration import ConfigStore, config_path as canonical_path
 from dataclasses import asdict
 
@@ -37,21 +40,15 @@ dist_dir = Path(__file__).parent / "dist"
 
 # Shared Optimus cluster instance
 cluster_instance: Optional[Optimus] = None
+cluster_lock = threading.Lock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global cluster_instance
-    config_path = str(canonical_path())
-    if cluster_instance is None:
-        try:
-            report = await asyncio.to_thread(ConfigStore(config_path).generate)
-            provisioning_manager.generation_report = {k:v for k,v in report.items() if k != "result"}
-            cluster_instance = Optimus(config=config_path, allow_empty=True)
-            cluster_instance.probe_manager.start_probing_loop()
-            logger.info("Optimus dashboard initialized cluster background manager")
-        except Exception as e:
-            logger.error(f"Failed to initialize Optimus cluster: {e}")
+    # Serve the shell immediately. No discovery, config writes or network probes
+    # run until requested; loading the ML controller is deferred to API use.
+    from optimus.monitoring import install_capture
+    install_capture()
     yield
     if cluster_instance is not None:
         cluster_instance.close()
@@ -72,11 +69,11 @@ class ScheduleRequest(BaseModel):
 
 def get_cluster() -> Optimus:
     global cluster_instance
-    if cluster_instance is None:
-        config_path = str(canonical_path())
-        # The dashboard can run discovery itself, so an empty/missing worker
-        # list is allowed here (the Scan button generates it).
-        cluster_instance = Optimus(config=config_path, allow_empty=True)
+    with cluster_lock:
+        if cluster_instance is None:
+            from optimus.sdk import Optimus
+            config_path = str(canonical_path())
+            cluster_instance = Optimus(config=config_path, allow_empty=True)
     return cluster_instance
 
 
@@ -85,6 +82,42 @@ from optimus.dashboard.onboarding import create_router
 
 provisioning_manager = ProvisioningManager(get_cluster)
 app.include_router(create_router(provisioning_manager))
+
+
+@app.get("/api/monitoring")
+def monitoring_nodes():
+    cluster = get_cluster()
+    states = {(s.hostname, s.port): s for s in cluster.probe_manager.get_all_states()}
+    nodes = [dict(hostname=cluster.config.controller.hostname, role="Controller", status="ONLINE", last_error=None)]
+    for worker in cluster.config.workers:
+        if worker.enabled:
+            state = states.get((worker.hostname, worker.port))
+            nodes.append(dict(hostname=worker.hostname, role="Worker",
+                              status=WorkerState.Name(state.state) if state else "UNKNOWN",
+                              last_error=state.last_error if state else None))
+    return {"nodes": nodes}
+
+
+@app.get("/api/monitoring/logs")
+async def monitoring_logs(hostname: str, source: str = "daemon"):
+    from optimus.monitoring import node_logs
+    cluster = get_cluster()
+    try:
+        if hostname == cluster.config.controller.hostname:
+            # Controller files are under its own logs directory, not worker deployment paths.
+            return await asyncio.to_thread(node_logs, cluster.config.logging.directory, source)
+        worker = next((w for w in cluster.config.workers if w.enabled and w.hostname == hostname), None)
+        if worker is None:
+            raise HTTPException(404, "Unknown configured node.")
+        client = cluster.client_manager.get_client(worker.hostname, worker.port)
+        _, result = await asyncio.to_thread(client.request, "GET", "/v1/logs?" + urlencode({"source": source}), timeout=3)
+        return result
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(503, f"{hostname}: {type(exc).__name__}: {exc}. If the API is offline, use the node's installation console or journalctl -u optimusd on that node. Older daemons must be updated to provide /v1/logs.")
 
 
 @app.get("/api/config")
@@ -99,6 +132,7 @@ def config_status():
         "worker_dataset_mount": cluster.config.dataset.worker_nfs_mount,
         "worker_checkpoint_mount": cluster.config.worker_checkpoint_root,
         "warnings": (provisioning_manager.generation_report or {}).get("warnings", []),
+        "generated_this_session": provisioning_manager.generation_report is not None,
     }
 
 
@@ -112,7 +146,7 @@ async def generate_config(request: Request):
     except OnboardingError as exc:
         raise HTTPException(409, str(exc))
     except (OSError, ValueError) as exc:
-        raise HTTPException(503, "Could not generate config.yaml. Check the configuration and file permissions.")
+        raise HTTPException(503, f"{type(exc).__name__}: {exc}")
 
 
 @app.get("/")
@@ -202,6 +236,7 @@ async def trigger_probe():
     cluster = get_cluster()
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, cluster.probe_manager.probe_all)
+    cluster.probe_manager.start_probing_loop()
     return {"status": "ok", "message": "Probes completed"}
 
 
@@ -209,10 +244,6 @@ async def trigger_probe():
 async def get_discovery():
     cluster = get_cluster()
     cached = cluster.discovery_manager.get_cached_lan_hosts()
-    if not cached:
-        # If cache empty, run quick scan in executor
-        loop = asyncio.get_event_loop()
-        cached = await loop.run_in_executor(None, cluster.discovery_manager.scan_lan_topology)
     return [h.to_dict() for h in cached]
 
 

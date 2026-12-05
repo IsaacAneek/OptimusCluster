@@ -27,7 +27,8 @@ from optimus.provisioning.manager import (
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "preferred_address", lambda ip, name="": ip)
     config = OptimusConfig()
     config.cluster.secret = "cluster-secret"
     config.dataset.nfs_server = "isaac.local"
@@ -218,6 +219,53 @@ def test_storage_failure_never_registers_and_is_retryable(setup, key, monkeypatc
     assert body.password is None
     retried, _, _ = run_operation(manager, key, monkeypatch)
     assert retried["status"] == "completed"
+
+
+def test_dependency_failure_exposes_exact_error_redacts_and_recovers(setup, key, monkeypatch):
+    manager, _ = setup
+    data, connection, _ = run_operation(manager, key, monkeypatch, fail="dependencies")
+    node = data["nodes"][0]
+    assert "RuntimeError: unexpected failure" in node["error"]
+    assert "[redacted]" in node["error"]
+    assert "Dependency installation failed. Check" not in node["error"]
+    assert any(c.args[0] == "systemctl start optimusd.service" for c in connection.sudo.call_args_list)
+    recorded = manager.log_path(data["id"], node["ip"]).read_text()
+    assert "unexpected failure" in recorded
+    assert "login-password" not in recorded and "cluster-secret" not in recorded
+
+
+def test_package_output_is_visible_before_remote_command_finishes(setup, key, monkeypatch):
+    import threading
+    manager, _ = setup
+    inspect(manager, key, monkeypatch)
+    connection = fake_connection(key)
+    running, finish = threading.Event(), threading.Event()
+    def sudo(command, **kwargs):
+        if "--stage dependencies" in command:
+            assert kwargs['hide'] is False
+            kwargs['out_stream'].write("Collecting torch\n")
+            kwargs['err_stream'].write("login-pass")
+            kwargs['err_stream'].write("word\n")
+            running.set()
+            finish.wait(5)
+    connection.sudo.side_effect = sudo
+    manager.connection_factory = Mock(return_value=connection)
+    monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
+    manager._verify = Mock()
+    data = manager.start(request(key))
+    try:
+        assert running.wait(3)
+        node = manager.operation(data['id'])['nodes'][0]
+        assert node['steps']['dependencies'] == 'running'
+        assert 'Collecting torch' in node['log_text']
+        assert 'login-password' not in node['log_text']
+        assert '[redacted]' in node['log_text']
+    finally:
+        finish.set()
+    deadline = time.time() + 3
+    while manager.active and time.time() < deadline:
+        time.sleep(.01)
+    assert not manager.active
 
 
 def test_fabric_connection_rejects_unknown_or_changed_keys(key):

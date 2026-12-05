@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Check, Network, Search, ShieldCheck } from "lucide-react";
+import { Circle, CircleDot, LoaderCircle, XCircle, Network, Search, ShieldCheck } from "lucide-react";
 import { api, usePoll } from "./api";
+import { LogConsole } from "./monitoring";
 import { Badge, Empty, LoadState, Modal, Notice, Panel, Table } from "./ui";
 
 type Candidate = {
@@ -37,6 +38,11 @@ type OperationNode = {
   status: string;
   steps: Record<string, string>;
   error?: string;
+  log_text?: string;
+  log_truncated?: boolean;
+  step_output?: Record<string, string>;
+  step_started_at?: Record<string, number>;
+  step_finished_at?: Record<string, number>;
   identity?: { hostname: string; architecture: string; python: string };
 };
 type Operation = { id: string; status: string; nodes: OperationNode[] };
@@ -496,65 +502,46 @@ function OperationProgress({
               be selected and retried.
             </span>
           </div>
-          <Table headers={["Node", ...stages.map((s) => s[1]), "Result"]}>
-            {poll.data.nodes.map((n) => (
-              <tr key={n.ip}>
-                <td>
-                  <strong>{n.hostname}</strong>
-                  <small>{n.ip}</small>
-                  {n.identity && (
-                    <small>
-                      {n.identity.architecture} · Python {n.identity.python}
-                    </small>
-                  )}
-                </td>
-                {stages.map(([step, label]) => (
-                  <td key={step}>
-                    <span
-                      className={`setup-step ${n.steps[step]}`}
-                      aria-label={`${n.hostname} ${label}: ${n.steps[step]}`}
-                    >
-                      {n.steps[step] === "completed" ? (
-                        <Check size={16} />
-                      ) : n.steps[step] === "running" ? (
-                        "Running…"
-                      ) : n.steps[step] === "failed" ? (
-                        "Failed"
-                      ) : (
-                        "—"
-                      )}
-                    </span>
-                  </td>
-                ))}
-                <td>
-                  <Badge
-                    status={
-                      n.status === "ready"
-                        ? "AVAILABLE"
-                        : n.status === "failed"
-                          ? "ERROR"
-                          : n.status === "running"
-                            ? "JOB_RUNNING"
-                            : "PENDING"
-                    }
-                  />
-                </td>
-              </tr>
-            ))}
-          </Table>
-          {poll.data.nodes
-            .filter((n) => n.error)
-            .map((n) => (
-              <div className="inset" key={n.ip}>
-                <Notice tone="error">
-                  <strong>{n.hostname}:</strong> {n.error}
-                </Notice>
-              </div>
-            ))}
+          <div className="workflow-nodes">
+            {poll.data.nodes.map(n => <NodeWorkflow key={n.ip} node={n} operationId={id} />)}
+          </div>
         </>
       )}
     </Panel>
   );
+}
+
+function NodeWorkflow({ node: n, operationId }: { node: OperationNode; operationId: string }) {
+  const [selected, setSelected] = useState<string>();
+  const current = stages.find(([step]) => n.steps[step] === "failed")?.[0]
+    ?? stages.find(([step]) => n.steps[step] === "running")?.[0] ?? "all";
+  const active = selected ?? current;
+  return <article className="workflow-node">
+    <div className="workflow-heading"><div><h3>{n.identity?.hostname ?? n.hostname}</h3><small>{n.ip}{n.identity ? ` · ${n.identity.architecture} · Python ${n.identity.python}` : ""}</small></div>
+      <Badge status={n.status === "ready" ? "AVAILABLE" : n.status === "failed" ? "ERROR" : n.status === "running" ? "JOB_RUNNING" : "PENDING"} />
+    </div>
+    {n.error && <div className="inset"><Notice tone="error"><pre className="installation-error">{n.error}</pre></Notice></div>}
+    <div className="workflow-layout">
+      <div className="workflow-steps" aria-label={`${n.hostname} installation steps`}>
+        {stages.map(([step, label]) => {
+          const state = n.steps[step] ?? "pending";
+          const started = n.step_started_at?.[step];
+          const ended = n.step_finished_at?.[step] ?? Date.now() / 1000;
+          const Icon = state === "running" ? LoaderCircle : state === "failed" ? XCircle : state === "completed" ? CircleDot : Circle;
+          return <button key={step} className={`workflow-step ${state} ${active === step ? "selected" : ""}`} onClick={() => setSelected(step)} aria-label={`${n.hostname} ${label}: ${state}`}>
+            <Icon size={17} className={state === "running" ? "spin" : ""} /><span>{label}<small>{state}</small></span>
+            {started && <small>{Math.max(0, Math.round(ended - started))}s</small>}
+          </button>;
+        })}
+        <button className={`workflow-step ${active === "all" ? "selected" : ""}`} onClick={() => setSelected("all")}>All output</button>
+        {selected && <button className="text-button" onClick={() => setSelected(undefined)}>Follow active step</button>}
+      </div>
+      <LogConsole label={active === "all" ? `${n.hostname} installation output` : `${n.hostname} · ${stages.find(([step]) => step === active)?.[1]}`}
+        text={active === "all" ? n.log_text ?? "" : n.step_output?.[active] ?? ""}
+        truncated={n.log_truncated}
+        download={`/api/onboarding/operations/${encodeURIComponent(operationId)}/nodes/${encodeURIComponent(n.ip)}/log`} />
+    </div>
+  </article>;
 }
 
 function ConfigurationSummary() {

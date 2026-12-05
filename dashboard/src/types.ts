@@ -118,6 +118,8 @@ export interface StorageNode {
   exports: { path: string; clients: string }[];
   errors: string[];
   error?: string;
+  exports_source?: string;
+  nfs_statistics?: string;
 }
 export interface Dataset {
   dataset_id: string;

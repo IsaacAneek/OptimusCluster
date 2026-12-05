@@ -10,6 +10,8 @@ import base64
 import copy
 import hashlib
 import io
+import logging
+from logging.handlers import RotatingFileHandler
 import json
 import os
 from pathlib import Path
@@ -37,6 +39,7 @@ from optimus.configuration import (
 )
 from optimus.controller.communication import WorkerClient
 from optimus.cluster import OptimusConfig
+from optimus.provisioning.output import NodeOutput, redact
 
 STEPS = ("ssh", "preflight", "dependencies", "storage", "daemon", "verify", "register")
 SCAN_TTL = 900
@@ -172,6 +175,7 @@ class ProvisioningManager:
         self.local_ip = None
         self.active = False
         self.generation_report = None
+        self.log_writers = {}
 
     def snapshot(self):
         with self.lock:
@@ -211,6 +215,7 @@ class ProvisioningManager:
             cluster = self.get_cluster()
             report = ConfigStore(cluster.config_path).generate()
             cluster.reload_workers(cluster.config_path)
+            cluster.probe_manager.start_probing_loop()
             self.generation_report = {k: v for k, v in report.items() if k != "result"}
             result = report.get("result")
             if result is not None:
@@ -302,11 +307,11 @@ class ProvisioningManager:
                 with self.lock:
                     self.inspections[ip] = dict(key=key, public=public, at=time.time())
                 return public
-            except Exception:
+            except Exception as exc:
                 return dict(
                     ip=ip,
                     hostname=host["hostname"],
-                    error="SSH handshake failed. Check that SSH is enabled and reachable.",
+                    error=f"SSH handshake: {type(exc).__name__}: {exc}",
                 )
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -354,13 +359,21 @@ class ProvisioningManager:
                         status="pending",
                         steps={s: "pending" for s in STEPS},
                         error=None,
+                        log_text="",
+                        log_truncated=False,
+                        step_started_at={},
+                        step_finished_at={},
                     )
                     for h in selected
                 ],
             }
             self.operations[operation_id] = operation
             while len(self.operations) > 20:
-                self.operations.pop(next(iter(self.operations)))
+                expired = next(iter(self.operations))
+                self.operations.pop(expired)
+                for key in list(self.log_writers):
+                    if key[0] == expired:
+                        self.log_writers.pop(key).close()
             self.active = True
         thread = threading.Thread(
             target=self._run, args=(operation_id, request, keys), daemon=True
@@ -380,7 +393,52 @@ class ProvisioningManager:
                 n for n in self.operations[operation_id]["nodes"] if n["ip"] == ip
             )
             node["steps"][step] = state
+            node["current_step"] = step
             node.update(extra)
+            node.setdefault("step_started_at", {})
+            node.setdefault("step_finished_at", {})
+            if state == "running":
+                node["step_started_at"][step] = time.time()
+            else:
+                node["step_finished_at"][step] = time.time()
+            self._append_log(operation_id, ip, f"[{step}] {state}\n")
+
+    def _append_log(self, operation_id, ip, text):
+        with self.lock:
+            node = next(
+                n for n in self.operations[operation_id]["nodes"] if n["ip"] == ip
+            )
+            combined = node.get("log_text", "") + text
+            node["log_truncated"] = (
+                node.get("log_truncated", False) or len(combined) > 65536
+            )
+            node["log_text"] = combined[-65536:]
+            step = node.get("current_step", "preflight")
+            output = node.setdefault("step_output", {})
+            output[step] = (output.get(step, "") + text)[-65536:]
+            key = (operation_id, ip)
+            if key not in self.log_writers:
+                directory = self.state_dir / "logs" / operation_id
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                path = directory / f"{ip}.log"
+                handler = RotatingFileHandler(
+                    path, maxBytes=5 * 1024 * 1024, backupCount=3
+                )
+                path.chmod(0o600)
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                self.log_writers[key] = handler
+            self.log_writers[key].emit(
+                logging.LogRecord(
+                    "provisioning", logging.INFO, "", 0, text.rstrip("\n"), (), None
+                )
+            )
+
+    def log_path(self, operation_id, ip):
+        with self.lock:
+            operation = self.operations.get(operation_id)
+            if not operation or ip not in {n["ip"] for n in operation["nodes"]}:
+                raise OnboardingError("Unknown operation or node.")
+            return self.state_dir / "logs" / operation_id / f"{ip}.log"
 
     def _worker_config(self, storage_server):
         cluster = self.get_cluster()
@@ -455,18 +513,30 @@ class ProvisioningManager:
                     if all(s == "ready" for s in states)
                     else "failed" if all(s == "failed" for s in states) else "partial"
                 )
-        except Exception:
-            # Do not return exception representations which may include credentials or config.
+        except Exception as exc:
+            sensitive = [
+                request.password.get_secret_value() if request.password else "",
+                (
+                    request.sudo_password.get_secret_value()
+                    if request.sudo_password
+                    else ""
+                ),
+            ]
+            try:
+                sensitive.append(self.get_cluster().config.cluster.secret)
+            except Exception:
+                pass
+            detail = redact(
+                f"Controller preparation: {type(exc).__name__}: {exc}", sensitive
+            )
             with self.lock:
                 operation = self.operations[operation_id]
                 operation["status"] = "failed"
                 for node in operation["nodes"]:
                     if node["status"] not in ("ready", "failed"):
                         node["steps"]["preflight"] = "failed"
-                        node.update(
-                            status="failed",
-                            error="Controller could not prepare installation. Check storage paths and installed torch/torchvision packages.",
-                        )
+                        node.update(status="failed", error=detail)
+                        self._append_log(operation_id, node["ip"], detail + "\n")
         finally:
             request.password = None
             request.sudo_password = None
@@ -498,6 +568,32 @@ class ProvisioningManager:
                 else ""
             )
         )
+        sensitive = (password, sudo_password, config["cluster"]["secret"])
+        was_active = False
+
+        def execute(method, command, **kwargs):
+            # Invoke writes stdout/stderr here while the remote command is running.
+            # Nothing is printed or persisted before credential redaction.
+            stdout = NodeOutput(
+                lambda text: self._append_log(operation_id, node.ip, text), sensitive
+            )
+            stderr = NodeOutput(
+                lambda text: self._append_log(operation_id, node.ip, text), sensitive
+            )
+            self._append_log(operation_id, node.ip, redact(f"$ {command}\n", sensitive))
+            try:
+                return getattr(connection, method)(
+                    command,
+                    hide=False,
+                    out_stream=stdout,
+                    err_stream=stderr,
+                    pty=False,
+                    **kwargs,
+                )
+            finally:
+                stdout.finish()
+                stderr.finish()
+
         try:
             self._step(operation_id, node.ip, step, "running", status="running")
             connection = self.connection_factory(
@@ -512,7 +608,7 @@ class ProvisioningManager:
             self._step(operation_id, node.ip, step, "completed")
             step = "preflight"
             self._step(operation_id, node.ip, step, "running")
-            result = connection.run(PREFLIGHT, hide=True, timeout=30)
+            result = execute("run", PREFLIGHT, timeout=30)
             identity = json.loads(result.stdout.strip())
             with self.lock:
                 others = [
@@ -530,11 +626,11 @@ class ProvisioningManager:
                     if n["ip"] == node.ip
                 )
                 target["identity"] = identity
-            connection.sudo("true", hide=True, timeout=20)
+            execute("sudo", "true", timeout=20)
             # Never stop/reinstall a daemon with active training, including another controller's job.
-            running = connection.run(
+            running = execute(
+                "run",
                 "pgrep -f '[o]ptimus.training.worker_entry'",
-                hide=True,
                 warn=True,
                 timeout=10,
             )
@@ -544,30 +640,37 @@ class ProvisioningManager:
                 )
             # Confirm selected peers are reachable through SSH at least; Gloo is checked after installation.
             self._step(operation_id, node.ip, step, "completed", identity=identity)
-            remote = connection.run(
-                "mktemp -d /tmp/optimus-setup-XXXXXXXX", hide=True, timeout=10
+            remote = execute(
+                "run", "mktemp -d /tmp/optimus-setup-XXXXXXXX", timeout=10
             ).stdout.strip()
             if not re.fullmatch(r"/tmp/optimus-setup-[A-Za-z0-9]+", remote):
                 raise OnboardingError("Invalid remote staging directory.")
             connection.put(str(bundle), remote=remote + "/worker.tar.gz")
-            connection.run(
+            execute(
+                "run",
                 f'tar -xzf {shlex.quote(remote+"/worker.tar.gz")} -C {shlex.quote(remote)}',
-                hide=True,
                 timeout=30,
             )
             connection.put(
                 io.StringIO(yaml.safe_dump(config)), remote=remote + "/worker.yaml"
             )
-            connection.run(
-                f'chmod 600 {shlex.quote(remote+"/worker.yaml")}', hide=True, timeout=10
+            execute(
+                "run", f'chmod 600 {shlex.quote(remote+"/worker.yaml")}', timeout=10
             )
+            previous = execute(
+                "run",
+                "systemctl is-active --quiet optimusd.service",
+                warn=True,
+                timeout=10,
+            )
+            was_active = bool(previous.ok)
             username = node.username or request.username
             installer = f'bash {shlex.quote(remote+"/src/optimus/provisioning/installer.sh")} --source {shlex.quote(remote)} --config {shlex.quote(remote+"/worker.yaml")} --user {shlex.quote(username)} --torch-version {shlex.quote(torch_version)} --vision-version {shlex.quote(vision_version)}'
             for step in ("dependencies", "storage", "daemon"):
                 self._step(operation_id, node.ip, step, "running")
-                connection.sudo(
+                execute(
+                    "sudo",
                     installer + " --stage " + step,
-                    hide=True,
                     timeout=1800 if step == "dependencies" else 180,
                 )
                 self._step(operation_id, node.ip, step, "completed")
@@ -579,11 +682,11 @@ class ProvisioningManager:
                 + repr(peer_ips)
                 + "; [socket.create_connection((ip,22),timeout=5).close() for ip in peers]"
             )
-            connection.run(
+            execute(
+                "run",
                 shlex.quote(OptimusConfig.from_dict(config).worker_venv)
                 + " -c "
                 + shlex.quote(script),
-                hide=True,
                 timeout=120,
             )
             self._verify(node.ip, config, torch_version, vision_version)
@@ -599,32 +702,46 @@ class ProvisioningManager:
                 operation_id, node.ip, step, "completed", status="ready", error=None
             )
         except Exception as exc:
-            message = (
-                str(exc)
-                if isinstance(exc, OnboardingError)
-                else {
-                    "ssh": "SSH authentication or host verification failed. Check username, password/key, and fingerprint.",
-                    "preflight": "Preflight failed. Require sudo, 64-bit Linux, Python 3.9+, apt/systemd, 2 GB free disk, and no active training.",
-                    "dependencies": "Dependency installation failed. Check package network access and matching ARM64 torch/torchvision wheel availability.",
-                    "storage": "Storage setup failed. Check NFS exports, current mount sources, and service-user read/write permissions.",
-                    "daemon": "Daemon startup failed. Inspect sudo journalctl -u optimusd on the worker.",
-                    "verify": "Worker verification failed. Check daemon reachability, authentication, package versions, and mounted storage.",
-                    "register": "Worker is installed but registration failed. Check controller config permissions and retry.",
-                }.get(step, "Worker setup failed.")
-            )
-            for secret in (password, sudo_password, config["cluster"]["secret"]):
-                if secret:
-                    message = message.replace(secret, "[redacted]")
+            result = getattr(exc, "result", None)
+            detail = f"{step}: {type(exc).__name__}: {exc}"
+            if result is not None:
+                detail += f"\nExit code: {getattr(result, 'exited', 'unknown')}"
+                detail += (
+                    "\n"
+                    + str(getattr(result, "stderr", ""))
+                    + "\n"
+                    + str(getattr(result, "stdout", ""))
+                )
+            message = redact(detail, sensitive)
+            self._append_log(operation_id, node.ip, message + "\n")
+            if was_active and step in ("dependencies", "storage"):
+                try:
+                    self._append_log(
+                        operation_id,
+                        node.ip,
+                        "[recovery] Restarting the previously active daemon.\n",
+                    )
+                    execute("sudo", "systemctl start optimusd.service", timeout=30)
+                except Exception as recovery_error:
+                    recovery = redact(
+                        f"[recovery] {type(recovery_error).__name__}: {recovery_error}\n",
+                        sensitive,
+                    )
+                    self._append_log(operation_id, node.ip, recovery)
+                    message += "\n" + recovery
             self._step(
-                operation_id, node.ip, step, "failed", status="failed", error=message
+                operation_id,
+                node.ip,
+                step,
+                "failed",
+                status="failed",
+                error=message[-8192:],
             )
         finally:
             if connection:
                 if remote:
                     try:
-                        connection.sudo(
-                            "rm -rf -- " + shlex.quote(remote), hide=True, timeout=20
-                        )
+                        execute("sudo", "rm -rf -- " + shlex.quote(remote), timeout=20)
                     except Exception:
                         pass
                 connection.close()

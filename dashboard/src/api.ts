@@ -5,9 +5,7 @@ export async function api<T>(
 ): Promise<T> {
   const response = await fetch(path, {
     ...options,
-    signal: options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(45000)])
-      : AbortSignal.timeout(45000),
+    signal: options.signal ?? AbortSignal.timeout(45000),
   });
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;

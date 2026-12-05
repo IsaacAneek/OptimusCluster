@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Single-worker installation. Run as root, directly or through Fabric's sudo.
 # Fabric supplies the bundle and configuration; this script owns worker state.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'result=$?; echo "Installer failed at line $LINENO (exit $result): $BASH_COMMAND" >&2; exit "$result"' ERR
 SOURCE= CONFIG= SERVICE_USER= TORCH_VERSION= VISION_VERSION= STAGE=all
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -24,7 +25,7 @@ case "$STAGE" in dependencies|storage|daemon|all) ;; *) echo 'Invalid stage' >&2
 HOME_DIR="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
 GROUP="$(id -gn "$SERVICE_USER")"
 # Bootstrap only the YAML reader; configuration imports do not load torch.
-python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq; apt-get install -y python3-yaml; }
+python3 -c 'import yaml' 2>/dev/null || { apt-get update; apt-get install -y python3-yaml; }
 eval "$(PYTHONPATH="$SOURCE/src" python3 -m optimus.config_cli --config "$CONFIG")"
 as_worker() { runuser -u "$SERVICE_USER" -- "$@"; }
 if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
@@ -34,11 +35,11 @@ if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
   fi
   systemctl stop optimusd.service 2>/dev/null || true
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
+  apt-get update
   apt-get install -y python3 python3-venv python3-pip nfs-common avahi-utils libopenblas0 libgomp1
   mkdir -p "$INSTALL_ROOT"
   python3 -m venv "$VENV"
-  "$VENV/bin/python" -m pip install --disable-pip-version-check "torch==$TORCH_VERSION" "torchvision==$VISION_VERSION" pyyaml psutil protobuf
+  PYTHONUNBUFFERED=1 "$VENV/bin/python" -m pip install --progress-bar off --disable-pip-version-check "torch==$TORCH_VERSION" "torchvision==$VISION_VERSION" pyyaml psutil protobuf
   # Keep framework versions pinned; do not bring controller/Fabric dependencies onto workers.
   "$VENV/bin/python" -m pip install --disable-pip-version-check --no-deps --force-reinstall "$SOURCE"
   "$VENV/bin/python" -c 'import torch, torchvision, yaml, psutil; assert torch.distributed.is_available()'

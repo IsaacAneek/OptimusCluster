@@ -4,13 +4,14 @@ Handles atomic saving and restoration of model and optimizer checkpoints
 on shared storage, maintains latest.json pointer, and prunes older commits.
 """
 
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass
 import json
 import logging
 import os
 import shutil
 from typing import Any, Dict, List, Optional
-import torch
 
 logger = logging.getLogger("optimus.controller.checkpoint")
 
@@ -71,6 +72,7 @@ class CheckpointManager:
         Atomically saves training state into checkpoint-<epoch> and updates latest.json.
         Only executed by Rank 0 in the distributed training group.
         """
+        import torch
         final_dir = os.path.join(self.job_dir, f"checkpoint-{epoch:04d}")
         temp_dir = f"{final_dir}.tmp.{os.getpid()}"
         os.makedirs(temp_dir, exist_ok=True)
@@ -145,6 +147,7 @@ class CheckpointManager:
         lr_scheduler: Optional[Any] = None,
     ) -> CheckpointMetadata:
         """Restores model and optimizer states from a checkpoint directory."""
+        import torch
         model_file = os.path.join(checkpoint_dir, "model.pt")
         opt_file = os.path.join(checkpoint_dir, "optimizer.pt")
         meta_file = os.path.join(checkpoint_dir, "metadata.json")

@@ -33,6 +33,10 @@ class OptimusDaemon:
         cluster_secret: str = "",
         config: OptimusConfig = None,
     ):
+        from optimus.monitoring import install_worker_file
+        self.log_handler = install_worker_file(
+            config.worker_log_root if config else OptimusConfig().worker_log_root
+        )
         self.worker_id = worker_id
         self.hostname = hostname
         self.port = port or (config or OptimusConfig()).controller.tcp_port
