@@ -65,3 +65,6 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Controller-local onboarding host trust
+/.optimus/

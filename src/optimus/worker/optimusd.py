@@ -14,6 +14,7 @@ import sys
 import time
 
 from optimus.cluster import OptimusConfig
+from optimus.configuration import config_path
 from optimus.worker.server import WorkerServer
 
 logging.basicConfig(
@@ -28,13 +29,13 @@ class OptimusDaemon:
         self,
         worker_id: str,
         hostname: str,
-        port: int = 45870,
+        port: int = None,
         cluster_secret: str = "",
         config: OptimusConfig = None,
     ):
         self.worker_id = worker_id
         self.hostname = hostname
-        self.port = port
+        self.port = port or (config or OptimusConfig()).controller.tcp_port
         self.cluster_secret = cluster_secret
         self.config = config
 
@@ -46,6 +47,9 @@ class OptimusDaemon:
             max_message_size=(
                 config.communication.max_message_size if config else 4194304
             ),
+            logs_dir=(config.worker_log_root if config else OptimusConfig().worker_log_root),
+            dataset_root=(config.dataset.worker_nfs_mount if config else OptimusConfig().dataset.worker_nfs_mount),
+            checkpoint_root=(config.worker_checkpoint_root if config else OptimusConfig().worker_checkpoint_root),
             cache_dir=(
                 config.cache.directory if config else "/var/cache/optimus"
             ),
@@ -86,15 +90,13 @@ WorkerDaemon = OptimusDaemon
 
 def main():
     parser = argparse.ArgumentParser(prog="optimusd", description="optimusd: Optimus worker daemon (REST control-plane API)")
-    parser.add_argument("--config", type=str, default="config.yaml", help="Path to config.yaml")
+    parser.add_argument("--config", type=str, default=str(config_path()), help="Path to config.yaml")
     parser.add_argument("--worker-id", type=str, default=None, help="Worker ID (defaults to hostname)")
     parser.add_argument("--hostname", type=str, default=None, help="Worker hostname")
     parser.add_argument("--port", type=int, default=None, help="HTTP port for the REST API")
     args = parser.parse_args()
 
-    config = None
-    if os.path.exists(args.config):
-        config = OptimusConfig.load(args.config)
+    config = OptimusConfig.load(args.config)
 
     import socket
     local_hostname = args.hostname or socket.gethostname()

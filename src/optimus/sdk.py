@@ -8,6 +8,7 @@ import os
 from typing import Optional, Union
 
 from optimus.cluster import OptimusConfig
+from optimus.configuration import config_path as canonical_path
 from optimus.controller.cache_registry import ClusterCacheCoordinator
 from optimus.controller.communication import WorkerClientManager
 from optimus.controller.dataset_manager import DatasetManager
@@ -27,7 +28,7 @@ class Optimus:
     caching registries, scheduling, and distributed training execution.
     """
 
-    def __init__(self, config: Union[str, OptimusConfig] = "config.yaml", allow_empty: bool = False):
+    def __init__(self, config: Union[str, OptimusConfig, None] = None, allow_empty: bool = False):
         """
         ``config`` is a path to the generated config.yaml (see ``optimus discover``).
         Raises FileNotFoundError / ConfigError with a discovery hint when the file
@@ -35,9 +36,10 @@ class Optimus:
         which can run discovery itself).
         """
         if isinstance(config, OptimusConfig):
-            self.config_path = "config.yaml"
+            self.config_path = str(canonical_path())
             self.config = config
         else:
+            config = str(canonical_path(config))
             self.config_path = config
             if allow_empty and not os.path.isfile(config):
                 self.config = OptimusConfig()
@@ -89,6 +91,7 @@ class Optimus:
             probe_manager=self.probe_manager,
             client_manager=self.client_manager,
             checkpoint_base_dir=self.config.training.checkpoint_directory,
+            worker_checkpoint_dir=self.config.worker_checkpoint_root,
             runs_dir=self.config.scheduler.output_directory,
         )
 
@@ -107,9 +110,26 @@ class Optimus:
     def reload_workers(self, config_path: Optional[str] = None) -> None:
         """Re-reads the worker list from config.yaml (e.g. after discovery)."""
         path = config_path or self.config_path
-        self.config = OptimusConfig.load(path)
+        updated = OptimusConfig.load(path)
+        # Mutate the shared object so runtime services retain the same authority.
+        self.config.__dict__.update(updated.__dict__)
         self.config_path = path
         self.discovery_manager.config = self.config
+        self.discovery_manager._cached_lan_hosts = []
+        self.client_manager.default_timeout = self.config.communication.request_timeout
+        self.client_manager.cluster_secret = self.config.cluster.secret
+        self.client_manager.controller_id = self.config.controller.hostname
+        self.client_manager.max_message_size = self.config.communication.max_message_size
+        self.client_manager.close_all()
+        self.probe_manager.probe_interval = self.config.communication.probe_interval
+        self.probe_manager.failure_threshold = self.config.communication.failure_threshold
+        self.dataset_manager.storage_root = os.path.abspath(self.config.dataset.controller_storage)
+        runs_dir = os.path.abspath(self.config.scheduler.output_directory)
+        os.makedirs(runs_dir, exist_ok=True)
+        self.scheduler.runs_dir = runs_dir
+        self.job_manager.runs_dir = runs_dir
+        self.job_manager.checkpoint_base_dir = self.config.training.checkpoint_directory
+        self.job_manager.worker_checkpoint_dir = self.config.worker_checkpoint_root
         wanted = {(w.hostname, w.port) for w in self.config.workers if w.enabled}
         for state in list(self.probe_manager.get_all_states()):
             if (state.hostname, state.port) not in wanted:

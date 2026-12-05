@@ -115,7 +115,7 @@ def run_training():
     dataset_version = os.environ.get("OPTIMUS_DATASET_VERSION", "v1")
     checkpoint_dir = os.environ.get("OPTIMUS_CHECKPOINT_DIR", "/srv/checkpoints")
     resume_path = os.environ.get("OPTIMUS_RESUME_CHECKPOINT")
-    logs_dir = training_args.get("logs_dir", "./logs")
+    logs_dir = os.environ.get("OPTIMUS_LOGS_DIR", training_args.get("logs_dir", "./logs"))
 
     logger = get_logger(rank)
     logger.info(f"Starting worker training process for job '{job_id}' (World size: {world_size})")
@@ -146,7 +146,10 @@ def run_training():
     # "successful" job whose model learned nothing. Synthetic data is opt-in only.
     allow_synthetic = bool(training_args.get("allow_synthetic_data", False))
     candidates = [
-        f"/mnt/nfs-origin/{dataset_id}/{dataset_version}",
+        os.path.join(
+            os.environ.get("OPTIMUS_DATASET_ROOT", "/mnt/nfs-origin"),
+            dataset_id, dataset_version,
+        ),
         f"/srv/datasets/{dataset_id}/{dataset_version}",
     ]
     dataset_dir = next((c for c in candidates if os.path.isdir(c)), None)

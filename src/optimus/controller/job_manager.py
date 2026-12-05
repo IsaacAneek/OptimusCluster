@@ -76,12 +76,14 @@ class JobManager:
         client_manager: WorkerClientManager,
         checkpoint_base_dir: str = "/srv/checkpoints",
         runs_dir: str = "./runs",
+        worker_checkpoint_dir: Optional[str] = None,
     ):
         self.scheduler = scheduler
         self.launcher = launcher
         self.probe_manager = probe_manager
         self.client_manager = client_manager
         self.checkpoint_base_dir = checkpoint_base_dir
+        self.worker_checkpoint_dir = worker_checkpoint_dir or checkpoint_base_dir
         self.runs_dir = os.path.abspath(runs_dir)
         os.makedirs(self.runs_dir, exist_ok=True)
 
@@ -171,10 +173,15 @@ class JobManager:
                     schedule_result=sched_result,
                     master_addr=sched_result.selected_nodes[0].hostname,
                     master_port=29500 + (record.restart_count * 10),
-                    checkpoint_dir=self.checkpoint_base_dir,
+                    checkpoint_dir=self.worker_checkpoint_dir,
                     training_args_json=json.dumps(training_args),
                     resume_from_checkpoint=resume_flag,
-                    resume_checkpoint_path=latest_ckpt or "",
+                    resume_checkpoint_path=(
+                        os.path.join(
+                            self.worker_checkpoint_dir,
+                            os.path.relpath(latest_ckpt, self.checkpoint_base_dir),
+                        ) if latest_ckpt else ""
+                    ),
                 )
                 record.status = JobState.JOB_RUNNING
                 self._persist(record)

@@ -98,7 +98,7 @@ async def collect_jobs(cluster):
 
 async def collect_storage(cluster):
     local = await asyncio.to_thread(storage_inventory)
-    local.update(hostname=__import__('socket').gethostname(), role='Controller', error=None)
+    local.update(hostname=cluster.config.controller.hostname, role='Controller', error=None)
     async def query(worker):
         try:
             client = cluster.client_manager.get_client(worker.hostname, worker.port)

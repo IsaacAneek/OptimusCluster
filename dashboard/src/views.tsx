@@ -1014,102 +1014,7 @@ export function CheckpointsView() {
   );
 }
 
-export function DiscoveryView({ onScan }: { onScan: () => void }) {
-  const poll = usePoll<Host[]>("/api/discovery", 30000);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  async function scan() {
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api<{
-        config_updated: boolean;
-        warnings: string[];
-        hosts: Host[];
-      }>("/api/discovery/scan", { method: "POST" });
-      setMessage(
-        `${result.hosts.length} workers found. ${result.config_updated ? "Worker configuration updated." : "Configuration unchanged."} ${result.warnings.join(" ")}`,
-      );
-      poll.refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <div className="discovery-banner">
-        <span className="discovery-icon">
-          <Network size={30} />
-        </span>
-        <div>
-          <h2>Find your training workers</h2>
-          <p>
-            Scan the LAN for optimusd, verify worker responses, and update the
-            controller’s worker list.
-          </p>
-        </div>
-        <button className="button primary" onClick={scan} disabled={busy}>
-          <Search size={17} />
-          {busy ? "Scanning LAN…" : "Scan for workers"}
-        </button>
-      </div>
-      {message && (
-        <Notice tone="success">
-          {message}{" "}
-          <button className="text-button" onClick={onScan}>
-            Refresh cluster views
-          </button>
-        </Notice>
-      )}
-      {error && <Notice tone="error">{error}</Notice>}
-      <LoadState {...poll} retry={poll.refresh} />
-      <Panel
-        title="LAN inventory"
-        description="Discovered hosts may include devices that do not run Optimus"
-      >
-        {poll.data?.length ? (
-          <Table headers={["Hostname", "Address", "Role", "Status"]}>
-            {poll.data.map((h) => (
-              <tr key={h.ip}>
-                <td>
-                  <strong>{h.hostname || "Unknown host"}</strong>
-                </td>
-                <td>
-                  <code>{h.ip}</code>
-                </td>
-                <td>
-                  {h.is_controller
-                    ? "Controller"
-                    : h.is_optimus_worker
-                      ? "Worker"
-                      : h.is_gateway
-                        ? "Gateway"
-                        : "LAN host"}
-                </td>
-                <td>
-                  {h.status ? (
-                    <Badge status={h.status} />
-                  ) : (
-                    <span className="muted">Not probed</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </Table>
-        ) : (
-          !poll.loading && (
-            <Empty title="No hosts discovered">
-              Run a scan. Ensure nmap is installed on the controller.
-            </Empty>
-          )
-        )}
-      </Panel>
-    </>
-  );
-}
+export { DiscoveryView } from "./onboarding";
 
 function CheckpointLoss({ jobId }: { jobId: string }) {
   const poll = usePoll<Checkpoints>("/api/checkpoints", 15000);
@@ -1163,7 +1068,13 @@ function CheckpointLoss({ jobId }: { jobId: string }) {
             <text x="40" y="18" fontSize="12" fill="var(--muted)">
               Loss · max {number(max, 4)}
             </text>
-            <text x="660" y="202" fontSize="12" fill="var(--muted)" textAnchor="end">
+            <text
+              x="660"
+              y="202"
+              fontSize="12"
+              fill="var(--muted)"
+              textAnchor="end"
+            >
               Epoch
             </text>
           </svg>

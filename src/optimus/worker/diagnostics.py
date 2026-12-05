@@ -33,7 +33,11 @@ def storage_inventory():
         torch_version = version('torch')
     except PackageNotFoundError:
         torch_version = None
-    return dict(mounts=mounts, exports=exports, errors=errors,
+    try:
+        torchvision_version = version('torchvision')
+    except PackageNotFoundError:
+        torchvision_version = None
+    return dict(torchvision_version=torchvision_version, mounts=mounts, exports=exports, errors=errors,
                 python_version=platform.python_version(), torch_version=torch_version,
                 platform=platform.machine(), executable=sys.executable)
 

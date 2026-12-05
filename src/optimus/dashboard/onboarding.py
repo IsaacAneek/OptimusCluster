@@ -1,0 +1,132 @@
+"""Dashboard endpoints for explicit, fingerprint-pinned worker onboarding."""
+
+from typing import List, Optional
+from urllib.parse import urlsplit
+import asyncio
+import ipaddress
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+from optimus.discover import DiscoveryError
+from optimus.provisioning.manager import OnboardingError
+
+
+class Selection(BaseModel):
+    ips: List[str] = Field(min_length=1, max_length=16)
+
+
+class EnrollmentNode(BaseModel):
+    ip: str
+    username: Optional[str] = Field(
+        default=None, pattern=r"^[a-z_][a-z0-9_-]*\$?$", max_length=32
+    )
+    fingerprint: str = Field(min_length=10, max_length=120)
+    trust: bool = False
+
+    @field_validator("ip")
+    @classmethod
+    def valid_ip(cls, value):
+        return str(ipaddress.IPv4Address(value))
+
+
+class ProvisionRequest(BaseModel):
+    nodes: List[EnrollmentNode] = Field(min_length=1, max_length=16)
+    username: str = Field(pattern=r"^[a-z_][a-z0-9_-]*\$?$", max_length=32)
+    password: Optional[SecretStr] = None
+    same_sudo_password: bool = True
+    sudo_password: Optional[SecretStr] = None
+    storage_server: str = Field(
+        default="", max_length=253, pattern=r"^[A-Za-z0-9_.-]*$"
+    )
+
+
+def same_origin(request):
+    origin = request.headers.get("origin")
+    if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        raise HTTPException(
+            403, "Onboarding requests must come from this dashboard origin."
+        )
+    if origin and urlsplit(origin).netloc != request.headers.get("host"):
+        raise HTTPException(
+            403, "Onboarding requests must come from this dashboard origin."
+        )
+
+
+class PrivateValidationRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def private_handler(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                # FastAPI's usual validation response can echo the entire input body.
+                raise HTTPException(
+                    422,
+                    "Invalid onboarding request. Check node selection, usernames, and storage server.",
+                )
+
+        return private_handler
+
+
+def create_router(manager):
+    router = APIRouter(prefix="/api/onboarding", route_class=PrivateValidationRoute)
+
+    @router.get("/candidates")
+    def candidates():
+        return manager.snapshot()
+
+    @router.post("/scan")
+    async def scan(request: Request):
+        same_origin(request)
+        try:
+            return await asyncio.to_thread(manager.scan)
+        except DiscoveryError as exc:
+            raise HTTPException(503, str(exc))
+        except OnboardingError as exc:
+            raise HTTPException(409, str(exc))
+
+    @router.post("/inspect")
+    async def inspect(body: Selection, request: Request):
+        same_origin(request)
+        try:
+            return await asyncio.to_thread(manager.inspect, body.ips)
+        except OnboardingError as exc:
+            raise HTTPException(400, str(exc))
+
+    @router.post("/provision", status_code=202)
+    def provision(body: ProvisionRequest, request: Request):
+        same_origin(request)
+        # SSH keys/agent can grant sudo access too. Keep the MVP's unauthenticated
+        # dashboard from becoming a remotely callable provisioning service.
+        try:
+            local_client = bool(
+                request.client and ipaddress.ip_address(request.client.host).is_loopback
+            )
+        except ValueError:
+            local_client = False
+        if not local_client or request.url.hostname not in (
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        ):
+            raise HTTPException(
+                403,
+                "Provision workers from the localhost dashboard on this PC, or through an SSH tunnel.",
+            )
+        try:
+            return manager.start(body)
+        except OnboardingError as exc:
+            raise HTTPException(409, str(exc))
+
+    @router.get("/operations/{operation_id}")
+    def operation(operation_id: str):
+        try:
+            return manager.operation(operation_id)
+        except OnboardingError:
+            raise HTTPException(404, "Provisioning operation not found.")
+
+    return router

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Single-worker installation. Run as root, directly or through Fabric's sudo.
+# Fabric supplies the bundle and configuration; this script owns worker state.
+set -euo pipefail
+SOURCE= CONFIG= SERVICE_USER= TORCH_VERSION= VISION_VERSION= STAGE=all
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --source) SOURCE="$2"; shift;;
+    --config) CONFIG="$2"; shift;;
+    --user) SERVICE_USER="$2"; shift;;
+    --torch-version) TORCH_VERSION="$2"; shift;;
+    --vision-version) VISION_VERSION="$2"; shift;;
+    --stage) STAGE="$2"; shift;;
+    --help|-h) echo 'Usage: sudo install.sh --source PATH --config PATH --user USER --torch-version VERSION --vision-version VERSION [--stage dependencies|storage|daemon|all]'; exit 0;;
+    *) echo "Unknown argument: $1" >&2; exit 2;;
+  esac
+  shift
+done
+[ "$(id -u)" = 0 ] || { echo 'Run the worker installer with sudo.' >&2; exit 1; }
+[ -d "$SOURCE/src/optimus" ] && [ -f "$CONFIG" ] || { echo 'Source bundle and config are required.' >&2; exit 1; }
+[ "$(id -u "$SERVICE_USER")" != 0 ] || { echo 'Use a non-root worker service account.' >&2; exit 1; }
+[[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]] && id "$SERVICE_USER" >/dev/null
+case "$STAGE" in dependencies|storage|daemon|all) ;; *) echo 'Invalid stage' >&2; exit 2;; esac
+HOME_DIR="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
+GROUP="$(id -gn "$SERVICE_USER")"
+# Bootstrap only the YAML reader; configuration imports do not load torch.
+python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq; apt-get install -y python3-yaml; }
+eval "$(PYTHONPATH="$SOURCE/src" python3 -m optimus.config_cli --config "$CONFIG")"
+as_worker() { runuser -u "$SERVICE_USER" -- "$@"; }
+if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
+  [ -n "$TORCH_VERSION" ] && [ -n "$VISION_VERSION" ] || { echo 'Pinned torch and torchvision versions are required.' >&2; exit 1; }
+  if pgrep -f '[o]ptimus.training.worker_entry' >/dev/null; then
+    echo 'Training is active; stop the job before reinstalling this worker.' >&2; exit 1
+  fi
+  systemctl stop optimusd.service 2>/dev/null || true
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y python3 python3-venv python3-pip nfs-common avahi-utils libopenblas0 libgomp1
+  mkdir -p "$INSTALL_ROOT"
+  python3 -m venv "$VENV"
+  "$VENV/bin/python" -m pip install --disable-pip-version-check "torch==$TORCH_VERSION" "torchvision==$VISION_VERSION" pyyaml psutil protobuf
+  # Keep framework versions pinned; do not bring controller/Fabric dependencies onto workers.
+  "$VENV/bin/python" -m pip install --disable-pip-version-check --no-deps --force-reinstall "$SOURCE"
+  "$VENV/bin/python" -c 'import torch, torchvision, yaml, psutil; assert torch.distributed.is_available()'
+  install -d -m 0755 "$(dirname "$WORKER_CONFIG")"
+  install -m 0640 -o root -g "$GROUP" "$CONFIG" "$WORKER_CONFIG"
+  # Training factories ship in the explicit, controller-built code bundle.
+  install -d -m 0755 "$WORKDIR"
+  if [ -d "$SOURCE/code" ]; then cp -a "$SOURCE/code/." "$WORKDIR/"; fi
+fi
+[ -x "$VENV/bin/python" ] || { echo 'Dependencies must be installed first.' >&2; exit 1; }
+if [ "$STAGE" = all ] || [ "$STAGE" = storage ]; then
+  "$VENV/bin/python" -m optimus.provisioning.worker_setup "$WORKER_CONFIG" "$SERVICE_USER"
+fi
+if [ "$STAGE" = all ] || [ "$STAGE" = daemon ]; then
+  install -d -m 0755 "$(dirname "$UNIT_DEST")"
+  cat > "$UNIT_DEST" <<UNIT
+[Unit]
+Description=Optimus worker daemon
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=$DATA_MOUNT $CKPT_MOUNT
+[Service]
+Type=simple
+User=$SERVICE_USER
+WorkingDirectory=$WORKDIR
+Environment=PYTHONPATH=$WORKDIR
+Environment=HOME=$HOME_DIR
+ExecStart=$VENV/bin/python -m optimus.worker.optimusd --config $WORKER_CONFIG
+Restart=on-failure
+RestartSec=3
+UMask=0027
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl disable --now optimus-worker.service 2>/dev/null || true
+  systemctl daemon-reload
+  systemctl enable optimusd.service
+  systemctl restart optimusd.service
+  systemctl is-active --quiet optimusd.service
+fi

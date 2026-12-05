@@ -48,15 +48,14 @@ Two roles: the **controller** (your workstation, where your script runs) and **w
 
 ```bash
 # 1. controller: install
-sudo apt-get install -y nmap avahi-utils nfs-kernel-server python3-pip python3-venv
+sudo apt-get install -y iproute2 nmap avahi-utils nfs-kernel-server python3-pip python3-venv
 git clone https://github.com/IsaacAneek/OptimusCluster.git OptimusDL && cd OptimusDL
 python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 
-# 2. each worker: one command (see "Install a worker")
-./deploy/install.sh
+# 2. controller: open the onboarding dashboard (see "Install workers")
+optimus dashboard
 
-# 3. controller: find the workers and generate config.yaml
-optimus discover
+# 3. dashboard: LAN discovery → Scan LAN → select Pis → Configure selected
 ```
 
 Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
@@ -72,6 +71,7 @@ Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
 
 | apt package | provides | used for |
 |---|---|---|
+| `iproute2` | `ip` | reading controller addresses, interfaces, and real default gateways |
 | `nmap` | `nmap` | scanning the LAN for `optimusd` (port 45870) |
 | `avahi-utils` | `avahi-resolve` | resolving IPs to `.local` names |
 | `nfs-kernel-server` | NFS server | controller only: shares datasets and checkpoints |
@@ -91,42 +91,71 @@ echo '/srv/datasets    <your-subnet>(ro,sync,no_subtree_check,no_root_squash)
 sudo exportfs -ra && sudo systemctl restart nfs-kernel-server
 ```
 
-### Install a worker
+### Install workers
 
-Workers run from a git clone on the controller's NFS share, so updating is a single `git pull`. Mount that share on the Pi, then:
+The controller runs **Fabric**, which connects over SSH, uploads an installation bundle, invokes the worker installer, and collects progress. The **installer runs on each worker** and owns dependencies, directories, mounts, and systemd configuration. `optimusd` runs on workers after setup; the controller does not need to run it unless it is also a worker.
+
+1. Prepare each Pi with a supported **64-bit Debian/Raspberry Pi OS/Ubuntu**, a non-root login account, networking, SSH enabled, sudo access, Python 3.9+, at least 512 MB available RAM, and at least 2 GB free disk. Workers need package repository/PyPI access during installation, and matching ARM64 builds of the controller's torch/torchvision releases must be available.
+2. Prepare dataset and checkpoint exports on the chosen NFS server using the controller/storage instructions above. That server can remain `isaac.local`; onboarding does not migrate exports or existing data.
+3. Install/update Optimus on the controller with `pip install -e .` (includes Fabric). Start the dashboard on **localhost**, then open **LAN discovery** and choose **Scan LAN**. SSH candidates and existing daemons are listed separately; scanning does not enroll candidates or rewrite the worker list.
+4. Select the intended Pis and choose **Configure selected**. Compare unknown SHA-256 SSH host fingerprints through a trusted channel and accept each intended host. Changed host keys block provisioning until you verify the machine and correct its known-host entry.
+5. Enter a shared SSH username/password, optional per-node username overrides, and a separate sudo password if necessary. Leave the SSH password empty to use your SSH agent/default local keys. Provisioning requires the localhost dashboard on this PC, or a localhost connection through an SSH tunnel; the LAN-facing dashboard cannot invoke SSH installation. Passwords stay in controller memory for the operation, are cleared from the form after submission, and are excluded from progress, logs, and configuration.
+6. Confirm the NFS storage server and start setup. Per-node progress shows **SSH → preflight → dependencies → storage → daemon → verification → registration**. Existing training processes block reinstallation.
+7. Successful workers are merged into `config.yaml` individually and appear in cluster views. Failed workers retain their failed step and a diagnostic; select them again to retry with fresh credentials. Installation continues while navigating between views, but restarting the controller interrupts it. The MVP uses one controller process (`uvicorn` without multiple `--workers`).
+
+Unknown host keys are remembered **after successful SSH authentication** in controller-local `.optimus/known_hosts`; existing `~/.ssh/known_hosts` entries are also checked. Credentials are never stored there. Candidate scans/fingerprint inspections expire after 15 minutes. At most 16 nodes may be selected per operation; at most three install concurrently.
+
+With the default `deployment` settings, the installer creates `/opt/optimus/venv`, copies explicitly supplied training modules into `/opt/optimus/code`, installs `/etc/optimus/config.yaml`, and creates `optimusd.service`. It pins torch/torchvision to the controller's release versions, mounts datasets read-only and checkpoints read/write with hard NFS mounts, and validates storage as the actual service user. It refuses to replace another active mount source or hide existing local files. It reconciles a managed `/etc/fstab` block and retains a backup. NFS UID/GID and export permissions must allow the worker account to read datasets and write checkpoints.
+
+Put importable custom model/dataset Python modules under `worker-code/` on the controller before provisioning. Only Python files from that explicit directory, the Optimus package, and bundled repository examples are transferred; the repository, `.env`, credentials, datasets, and checkpoints are not copied wholesale. The worker-code directory itself is **not** a secret store. Updating training code requires another provisioning operation or deliberate deployment of that code.
+
+For a manual install on one worker from a local repository clone, use the same installer through its wrapper:
 
 ```bash
-cd <path-to-clone>
-./deploy/install.sh              # add --dry-run to preview
+sudo bash deploy/install.sh --config config.yaml --user pi \
+  --torch-version <controller-torch-release> \
+  --vision-version <controller-torchvision-release>
 ```
 
-It is idempotent, so re-run it after any update. It installs the apt packages, runs `pip3 install -e . --no-deps --break-system-packages`, creates the directories and NFS mounts named in `config.yaml`, disables the old `optimus-worker` service if present, and installs, enables and restarts the `optimusd` systemd unit.
+The wrapper supplies the source directory; the packaged installer is `src/optimus/provisioning/installer.sh`. It requires explicit versions and a worker-appropriate configuration. Do not pass a workstation-specific mount directory as the worker checkpoint path; use `training.worker_checkpoint_directory` for the dashboard workflow when controller and worker paths differ. Manual installation can run `--stage dependencies`, `--stage storage`, or `--stage daemon` in that order; the default runs all stages. There is no dry-run mode for the provisioning installer.
 
-> [!TIP]
-> No config yet on a brand-new cluster? Run `optimus discover` on the controller first; the shared clone means workers pick up the same `config.yaml`. For a quick foreground run instead of the service: `optimusd --config config.yaml`.
+Verification checks the authenticated REST API, resource reporting, torch/torchvision versions, required mounts, local Gloo availability, and SSH connectivity between selected workers. It does not run a distributed training benchmark or prove that every Gloo traffic port is allowed by the network.
 
-### Generate `config.yaml`
+### One canonical `config.yaml`
 
-No hostnames or IPs live in the code. The host list is generated by scanning your LAN:
+The backend generates `config.yaml` at startup. Start it with `optimus dashboard`; the launcher reads `controller.dashboard_host` and `controller.dashboard_port` from this file. The default bind address is localhost. Set `OPTIMUS_CONFIG` or pass `optimus dashboard --config /absolute/path/config.yaml` to choose another canonical file.
+
+The generator reads interface IPv4 addresses with `ip -4 -o addr show scope global` and default routes with `ip -4 route show default`. It uses route metrics and the selected physical interface; virtual/VPN interfaces are excluded from automatic LAN selection. **Gateway addresses come from routes, never a `.1` assumption.** No gateway is invented when the OS reports none.
+
+- `network.interface`, `network.address`, `network.subnet`, `network.gateway`, and `network.gateway_hostname` describe the detected controller LAN. `network.detected_at` records generation time.
+- `discovery.subnet` is the last scan result, not a persistent scan override. For an intentional override use `discovery.subnet_override`; `discovery.interface` optionally selects a specific LAN interface. Leave both empty for automatic detection after router/subnet changes.
+- Controller and worker hostnames are preferred when they resolve to the intended addresses; literal IPs are the fallback. Worker entries also retain their last observed `ip_address` and verified `worker_id` for reconciliation after DHCP changes.
+- Existing cluster secrets, storage settings, disabled workers, and offline known workers are preserved. A historical NFS IP is converted to its recorded hostname only when that hostname resolves; changing the controller does not silently move storage to it.
+
+The dashboard exposes three distinct actions:
+
+| Action | Effect |
+|---|---|
+| **Generate config.yaml** | Resweep the current LAN, detect interface/subnet/gateway, reconcile authenticated worker addresses, atomically regenerate the canonical file, reload backend consumers, and refresh SSH onboarding candidates. |
+| **Probe Nodes** | Immediately probe already configured workers for health/resources and reload dashboard data. No LAN sweep or configuration write. |
+| **Scan LAN** | Refresh SSH/Optimus candidate discovery on the current network without changing configuration. Useful before provisioning a new Pi. |
+
+**LAN discovery → Active configuration** shows the canonical path, network values, worker API port, NFS server, and mount paths. Generation responses contain no cluster secret. Missing nmap/network tools are reported as warnings; a valid file is still created and existing registrations are retained.
+
+API clients, the worker daemon, the NFS setup helper, and the shell installer import the shared `OptimusConfig` schema/reader. Fabric distributes a synchronized copy of the **same configuration** to `deployment.worker_config` (default `/etc/optimus/config.yaml`); it does not rewrite a separate worker-only YAML. Controller/worker path differences are explicit fields in that one schema. Installer paths are derived by `python -m optimus.config_cli --config ...`; no shell script maintains its own NFS/API settings.
+
+Generating controller configuration **does not remount existing Pi shares or restart running workers**. Re-run worker provisioning when idle to distribute the updated snapshot and apply NFS/systemd changes. Existing mounts from a different source are reported for deliberate reconciliation rather than forcibly replaced.
+
+The CLI remains available for already-installed workers:
 
 ```bash
 optimus discover
+optimus discover --subnet 10.0.0.0/24 --dry-run
 ```
 
-It detects your subnet, port-scans for `optimusd` with `nmap`, resolves names with `avahi-resolve` (then `getent`, then reverse DNS), verifies each worker with `GET /v1/status`, and writes `config.yaml`: the `workers:` list, every live LAN host under `hosts:`, the subnet, and `dataset.nfs_server`. A new file gets a random cluster secret.
+`--subnet` is an explicit scan target; `--merge` retains unseen workers; `--output` writes another file; `--no-verify` explicitly trusts open daemon ports. The dashboard generator always verifies worker authentication before enrollment.
 
-| Option | Effect |
-|---|---|
-| `--subnet 10.0.0.0/24` | scan a specific subnet instead of auto-detecting |
-| `--no-verify` | trust the open port, skip `/v1/status` |
-| `--merge` | keep previously configured workers that were not found |
-| `--dry-run` | print what would be written |
-| `--output other.yaml` | write elsewhere |
-
-The dashboard's **Scan for workers** button does the same and reloads the worker list live. If `config.yaml` is missing or has no workers, the SDK and CLI stop and tell you to run discovery.
-
-> [!NOTE]
-> `config.yaml` is generated per LAN and contains your secret, so it is git-ignored. `example/config.yaml` is a template.
+`config.yaml` contains the cluster secret, is written with owner-only permissions, and is git-ignored. `example/config.yaml` documents the schema.
 
 ### Check it works
 
@@ -314,7 +343,7 @@ Datasets are immutable, versioned folders on the controller. `Dataset(...)` prod
 ## Dashboard
 
 ```bash
-uvicorn optimus.dashboard.app:app --host 0.0.0.0 --port 8080
+optimus dashboard
 ```
 
 Open `http://<controller>:8080`. The dashboard uses **React + TypeScript + Vite**, served by FastAPI. Compiled assets and fonts are bundled locally, so deployed dashboards work without internet access or a Node.js process.
@@ -345,13 +374,13 @@ npm run build                 # type-check and regenerate bundled Python assets
 
 Run FastAPI in another terminal using the command above. After frontend edits, rebuild before using FastAPI's dashboard or packaging Python. The build goes into `src/optimus/dashboard/dist/` and is included in Python distributions.
 
-Advanced experiment comparison, validation metrics, job submission/resume forms, and Fabric provisioning are deferred. Continue to submit training through the Python SDK.
+Advanced experiment comparison, validation metrics, and job submission/resume forms are deferred. Continue to submit training through the Python SDK.
 
 ---
 
 ## Configuration
 
-`config.yaml` is shared by the controller and every worker. Most of it is generated; the keys you may edit:
+`config.yaml` is the canonical authority; worker deployment copies are synchronized from it. Most of it is generated; the keys you may edit:
 
 | Key | Meaning |
 |---|---|

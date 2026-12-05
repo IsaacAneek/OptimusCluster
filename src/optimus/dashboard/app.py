@@ -14,7 +14,7 @@ import os
 import shutil
 import socket
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
@@ -24,9 +24,12 @@ from pydantic import BaseModel
 
 from optimus.protocol.messages import (
     WorkerState,
+    JobState,
 )
 from optimus.discover import DiscoveryError, discover_and_write
 from optimus.sdk import Optimus
+from optimus.configuration import ConfigStore, config_path as canonical_path
+from dataclasses import asdict
 
 logger = logging.getLogger("optimus.dashboard")
 
@@ -39,9 +42,11 @@ cluster_instance: Optional[Optimus] = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global cluster_instance
-    config_path = os.environ.get("OPTIMUS_CONFIG", "config.yaml")
+    config_path = str(canonical_path())
     if cluster_instance is None:
         try:
+            report = await asyncio.to_thread(ConfigStore(config_path).generate)
+            provisioning_manager.generation_report = {k:v for k,v in report.items() if k != "result"}
             cluster_instance = Optimus(config=config_path, allow_empty=True)
             cluster_instance.probe_manager.start_probing_loop()
             logger.info("Optimus dashboard initialized cluster background manager")
@@ -68,11 +73,46 @@ class ScheduleRequest(BaseModel):
 def get_cluster() -> Optimus:
     global cluster_instance
     if cluster_instance is None:
-        config_path = os.environ.get("OPTIMUS_CONFIG", "config.yaml")
+        config_path = str(canonical_path())
         # The dashboard can run discovery itself, so an empty/missing worker
         # list is allowed here (the Scan button generates it).
         cluster_instance = Optimus(config=config_path, allow_empty=True)
     return cluster_instance
+
+
+from optimus.provisioning.manager import ProvisioningManager
+from optimus.dashboard.onboarding import create_router
+
+provisioning_manager = ProvisioningManager(get_cluster)
+app.include_router(create_router(provisioning_manager))
+
+
+@app.get("/api/config")
+def config_status():
+    cluster = get_cluster()
+    return {
+        "config_path": str(canonical_path(cluster.config_path)),
+        "network": asdict(cluster.config.network),
+        "controller_hostname": cluster.config.controller.hostname,
+        "worker_api_port": cluster.config.controller.tcp_port,
+        "nfs_server": cluster.config.dataset.nfs_server,
+        "worker_dataset_mount": cluster.config.dataset.worker_nfs_mount,
+        "worker_checkpoint_mount": cluster.config.worker_checkpoint_root,
+        "warnings": (provisioning_manager.generation_report or {}).get("warnings", []),
+    }
+
+
+@app.post("/api/config/generate")
+async def generate_config(request: Request):
+    from optimus.dashboard.onboarding import same_origin
+    from optimus.provisioning.manager import OnboardingError
+    same_origin(request)
+    try:
+        return await asyncio.to_thread(provisioning_manager.generate_config)
+    except OnboardingError as exc:
+        raise HTTPException(409, str(exc))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "Could not generate config.yaml. Check the configuration and file permissions.")
 
 
 @app.get("/")
@@ -117,7 +157,8 @@ def get_overview():
             pass
 
     return {
-        "controller_hostname": socket.gethostname(),
+        "controller_hostname": cluster.config.controller.hostname,
+        "controller_system_hostname": socket.gethostname(),
         "configured_controller": cluster.config.controller.hostname,
         "total_workers": len(states),
         "available_workers": avail,
@@ -126,7 +167,9 @@ def get_overview():
         "active_jobs": active_jobs,
         "total_cached_bytes": total_cached_bytes,
         "total_checkpoints": total_checkpoints,
-        "subnet": cluster.config.discovery.subnet or "auto-detect",
+        "subnet": cluster.config.network.subnet or cluster.config.discovery.subnet or "auto-detect",
+        "gateway": cluster.config.network.gateway,
+        "interface": cluster.config.network.interface,
         "workers_configured": len(cluster.config.workers),
     }
 
@@ -458,7 +501,7 @@ async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
     )
 
     nodes_data = []
-    controller_host = socket.gethostname()
+    controller_host = cluster.config.controller.hostname
 
     controller_avail_gb = 0
     try:

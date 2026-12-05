@@ -46,8 +46,9 @@ class JobExecutionRecord:
 class TrainingExecutor:
     """Manages active training process on the worker node."""
 
-    def __init__(self, logs_dir: str = "./logs"):
+    def __init__(self, logs_dir: str = "./logs", dataset_root: str = "/mnt/nfs-origin"):
         self.logs_dir = os.path.abspath(logs_dir)
+        self.dataset_root = dataset_root
         os.makedirs(self.logs_dir, exist_ok=True)
         self.current_job: Optional[JobExecutionRecord] = None
         self._lock = threading.Lock()
@@ -85,6 +86,8 @@ class TrainingExecutor:
             env["OPTIMUS_DATASET_ID"] = req.dataset_id
             env["OPTIMUS_DATASET_VERSION"] = req.dataset_version
             env["OPTIMUS_CHECKPOINT_DIR"] = req.checkpoint_dir
+            env["OPTIMUS_LOGS_DIR"] = self.logs_dir
+            env["OPTIMUS_DATASET_ROOT"] = self.dataset_root
             if req.resume_from_checkpoint and req.resume_checkpoint_path:
                 env["OPTIMUS_RESUME_CHECKPOINT"] = req.resume_checkpoint_path
 

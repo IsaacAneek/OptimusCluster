@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from optimus.cache.manager import CacheManager
+from optimus.cluster import OptimusConfig
 from optimus.protocol import rest
 from optimus.protocol.messages import (
     BaseMessage,
@@ -237,6 +238,8 @@ class WorkerServer:
         max_message_size: int = DEFAULT_MAX_MESSAGE_SIZE,
         cache_dir: Optional[str] = None,
         logs_dir: str = "./logs",
+        dataset_root: Optional[str] = None,
+        checkpoint_root: Optional[str] = None,
     ):
         self.worker_id = worker_id
         self.hostname = hostname
@@ -257,10 +260,12 @@ class WorkerServer:
                 self.cache_dir = os.path.expanduser("~/.cache/optimus")
                 os.makedirs(self.cache_dir, exist_ok=True)
 
+        defaults = OptimusConfig()
+        self.checkpoint_root = checkpoint_root or defaults.worker_checkpoint_root
         self.logs_dir = logs_dir
         self.resource_collector = ResourceCollector(cache_dir=self.cache_dir)
         self.cache_manager = CacheManager(cache_dir=self.cache_dir)
-        self.executor = TrainingExecutor(logs_dir=self.logs_dir)
+        self.executor = TrainingExecutor(logs_dir=self.logs_dir, dataset_root=dataset_root or defaults.dataset.worker_nfs_mount)
 
         self.start_time = time.time()
         self.state = WorkerState.AVAILABLE
@@ -340,7 +345,7 @@ class WorkerServer:
         return HTTPStatus.OK, resp
 
     def _handle_checkpoints(self, req: Request):
-        target_dir = req.q_str("checkpoint_dir") or "/srv/checkpoints"
+        target_dir = req.q_str("checkpoint_dir") or self.checkpoint_root
         return HTTPStatus.OK, self._scan_checkpoints(target_dir, req.q_str("job_id"))
 
     def _handle_jobs(self, req: Request):

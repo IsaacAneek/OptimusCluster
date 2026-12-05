@@ -1,38 +1,21 @@
-"""
-Optimus: Lightweight Distributed ML Training System
-"""
-
-from optimus.cluster import OptimusConfig, load_config
-from optimus.controller.communication import WorkerClient, WorkerClientManager
-from optimus.controller.probing import ProbeManager, WorkerNodeState
-from optimus.dataset import Dataset, DatasetManifest
-from optimus.sdk import Optimus
-from optimus.trainer import Trainer
-from optimus.worker.server import WorkerServer
+"""Optimus public API, loaded lazily so configuration needs no ML runtime."""
+from importlib import import_module
 
 __version__ = "0.1.0"
+_EXPORTS = {
+    "OptimusConfig": "optimus.cluster", "load_config": "optimus.cluster",
+    "WorkerClient": "optimus.controller.communication", "WorkerClientManager": "optimus.controller.communication",
+    "ProbeManager": "optimus.controller.probing", "WorkerNodeState": "optimus.controller.probing",
+    "Dataset": "optimus.dataset", "DatasetManifest": "optimus.dataset",
+    "Optimus": "optimus.sdk", "Trainer": "optimus.trainer", "WorkerServer": "optimus.worker.server",
+    "OptimusDaemon": "optimus.worker.optimusd", "WorkerDaemon": "optimus.worker.optimusd",
+}
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name):
-    # Imported lazily so ``python -m optimus.worker.optimusd`` runs cleanly.
-    if name in ("OptimusDaemon", "WorkerDaemon"):
-        from optimus.worker import optimusd
-
-        return getattr(optimusd, name)
-    raise AttributeError(f"module 'optimus' has no attribute {name!r}")
-
-__all__ = [
-    "Optimus",
-    "Dataset",
-    "DatasetManifest",
-    "Trainer",
-    "OptimusConfig",
-    "load_config",
-    "WorkerClient",
-    "WorkerClientManager",
-    "ProbeManager",
-    "WorkerNodeState",
-    "WorkerServer",
-    "OptimusDaemon",
-    "WorkerDaemon",
-]
+    if name not in _EXPORTS:
+        raise AttributeError(f"module 'optimus' has no attribute {name!r}")
+    value = getattr(import_module(_EXPORTS[name]), name)
+    globals()[name] = value
+    return value

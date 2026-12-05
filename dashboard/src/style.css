@@ -1147,3 +1147,167 @@ footer {
 .loss-chart p {
   font-size: 0.875rem;
 }
+.onboarding-form {
+  padding: 24px;
+  display: grid;
+  gap: 18px;
+}
+.connection-intro {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+.connection-intro svg {
+  color: var(--blue);
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.field {
+  display: grid;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: var(--ink);
+}
+.field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+  font-size: 1rem;
+}
+.check-label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.check-label input,
+input[type="checkbox"] {
+  accent-color: var(--blue);
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+}
+.fingerprint-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+.fingerprint-card .section-title {
+  padding: 0;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fingerprint {
+  display: block;
+  word-break: break-all;
+  padding: 12px;
+  background: var(--primary-surface);
+  border-radius: 5px;
+}
+.fingerprint-card .notice {
+  margin: 0;
+}
+.form-actions {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+}
+.onboarding-form p {
+  line-height: 1.6;
+}
+.onboarding-note {
+  margin: 0 0 24px;
+  line-height: 1.7;
+}
+.setup-summary {
+  padding: 18px 22px;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.setup-step {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.setup-step.completed,
+.setup-step.running {
+  color: var(--blue);
+}
+.setup-step.failed {
+  color: var(--red);
+}
+@media (max-width: 760px) {
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .form-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .onboarding-form {
+    padding: 18px;
+  }
+  .setup-summary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+.config-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 28px;
+  padding: 22px;
+  margin: 0;
+}
+.config-summary dt {
+  font-size: 0.875rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.config-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.config-summary code {
+  font-size: 0.875rem;
+}
+.topbar {
+  height: auto;
+  min-height: 76px;
+  gap: 12px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.refresh-status {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+@media (max-width: 760px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+  .refresh-status {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .config-summary {
+    grid-template-columns: 1fr;
+  }
+}

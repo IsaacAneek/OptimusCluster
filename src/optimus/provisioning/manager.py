@@ -1,0 +1,734 @@
+"""Fabric orchestrates selected hosts; installer.sh owns each worker's state.
+
+Only addresses from a recent LAN scan can be enrolled. Host keys are pinned before
+any credentials are sent. Credentials live only in the background operation's memory.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import socket
+import tarfile
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict
+from importlib.metadata import version
+from typing import Callable
+
+import yaml
+
+from optimus import discover
+from optimus.configuration import (
+    ConfigStore,
+    update_data,
+    preferred_address,
+    worker_settings,
+)
+from optimus.controller.communication import WorkerClient
+from optimus.cluster import OptimusConfig
+
+STEPS = ("ssh", "preflight", "dependencies", "storage", "daemon", "verify", "register")
+SCAN_TTL = 900
+MAX_NODES = 16
+
+
+class OnboardingError(ValueError):
+    pass
+
+
+def fingerprint(key):
+    return "SHA256:" + base64.b64encode(
+        hashlib.sha256(key.asbytes()).digest()
+    ).decode().rstrip("=")
+
+
+def inspect_host(ip, port=22):
+    import paramiko
+
+    with socket.create_connection((ip, port), timeout=5) as sock:
+        transport = paramiko.Transport(sock)
+        try:
+            transport.start_client(timeout=5)
+            return transport.get_remote_server_key()
+        finally:
+            transport.close()
+
+
+def make_connection(ip, username, password, sudo_password, key):
+    from fabric import Connection, Config
+    import paramiko
+
+    config = Config(
+        overrides={"load_ssh_configs": False, "sudo": {"password": sudo_password}}
+    )
+    connection = Connection(
+        ip,
+        user=username,
+        port=22,
+        config=config,
+        forward_agent=False,
+        connect_timeout=8,
+        connect_kwargs={
+            "password": password or None,
+            "allow_agent": not bool(password),
+            "look_for_keys": not bool(password),
+            "auth_timeout": 8,
+            "banner_timeout": 8,
+        },
+    )
+    # Fabric normally accepts unknown hosts. Enforce the explicitly inspected key.
+    connection.client.get_host_keys().clear()
+    connection.client.get_host_keys().add(ip, key.get_name(), key)
+    connection.client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    return connection
+
+
+def build_bundle(destination):
+    """Package installed Optimus code and explicit training code, never repo secrets."""
+    import optimus
+
+    package = Path(optimus.__file__).parent
+    with tarfile.open(destination, "w:gz") as archive:
+        for path in sorted(package.rglob("*")):
+            if (
+                path.is_file()
+                and path.suffix in (".py", ".sh")
+                and "__pycache__" not in path.parts
+            ):
+                archive.add(
+                    path,
+                    arcname="src/optimus/" + str(path.relative_to(package)),
+                    recursive=False,
+                )
+        metadata = b'[build-system]\nrequires=["setuptools>=61"]\nbuild-backend="setuptools.build_meta"\n[project]\nname="optimus"\nversion="0.1.0"\n[tool.setuptools.packages.find]\nwhere=["src"]\n'
+        info = tarfile.TarInfo("pyproject.toml")
+        info.size = len(metadata)
+        archive.addfile(info, io.BytesIO(metadata))
+        # The optional directory contains developer-selected importable training code.
+        # Shipping arbitrary repository contents would include credentials and data.
+        code = Path.cwd() / "worker-code"
+        if code.is_dir():
+            for path in sorted(code.rglob("*.py")):
+                if (
+                    path.is_file()
+                    and not path.is_symlink()
+                    and "__pycache__" not in path.parts
+                ):
+                    archive.add(
+                        path,
+                        arcname="code/" + str(path.relative_to(code)),
+                        recursive=False,
+                    )
+        # Bundled examples make the documented example factories importable.
+        examples = package.parent.parent / "example"
+        if examples.is_dir():
+            for path in sorted(examples.glob("*.py")):
+                archive.add(path, arcname="code/example/" + path.name, recursive=False)
+
+
+PREFLIGHT = """python3 - <<'PY'
+import json, os, platform, shutil, socket, sys
+assert sys.version_info >= (3,9), 'Python 3.9+ is required'
+assert os.geteuid() != 0, 'Use a non-root service account'
+assert shutil.which('pgrep'), 'procps (pgrep) is required for active-job checks'
+assert platform.system() == 'Linux' and platform.architecture()[0] == '64bit', '64-bit Linux is required'
+assert os.path.isdir('/run/systemd/system'), 'systemd must be running'
+assert shutil.which('apt-get'), 'Debian/Raspberry Pi OS/Ubuntu with apt is required'
+assert shutil.disk_usage('/').free >= 2*1024**3, 'At least 2 GB free disk is required'
+with open('/proc/meminfo') as stream:
+    memory=dict(line.split(':',1) for line in stream if ':' in line)
+assert int(memory['MemAvailable'].split()[0]) >= 512*1024, 'At least 512 MB available RAM is required'
+print(json.dumps({'hostname': socket.gethostname(), 'architecture': platform.machine(), 'python': platform.python_version()}))
+PY"""
+
+
+class ProvisioningManager:
+    def __init__(
+        self,
+        cluster_getter: Callable,
+        state_dir=None,
+        connection_factory=make_connection,
+    ):
+        self.get_cluster = cluster_getter
+        self.state_dir = Path(state_dir or Path.cwd() / ".optimus")
+        self.connection_factory = connection_factory
+        self.lock = threading.RLock()
+        self.candidates = {}
+        self.inspections = {}
+        self.operations = {}
+        self.scanned_at = 0.0
+        self.subnet = ""
+        self.local_ip = None
+        self.active = False
+        self.generation_report = None
+
+    def snapshot(self):
+        with self.lock:
+            cluster = self.get_cluster()
+            return {
+                "hosts": copy.deepcopy(list(self.candidates.values())),
+                "scanned_at": self.scanned_at,
+                "subnet": self.subnet,
+                "storage_server": cluster.config.dataset.nfs_server
+                or self.local_ip
+                or "",
+                "dataset_export": cluster.config.dataset.nfs_export,
+                "checkpoint_export": cluster.config.training.checkpoint_nfs_export,
+                "active_operation": next(
+                    (k for k, v in self.operations.items() if v["status"] == "running"),
+                    None,
+                ),
+                "last_operation": next(reversed(self.operations), None),
+            }
+
+    def scan(self):
+        cluster = self.get_cluster()
+        result = discover.run_discovery(
+            subnet=cluster.config.discovery.subnet_override
+            or discover.detect_network(cluster.config.discovery.interface)["subnet"],
+            port=cluster.config.controller.tcp_port,
+            secret=cluster.config.cluster.secret,
+        )
+        return self._accept_scan(result)
+
+    def generate_config(self):
+        with self.lock:
+            if self.active:
+                raise OnboardingError(
+                    "Wait for provisioning to finish before regenerating config.yaml."
+                )
+            cluster = self.get_cluster()
+            report = ConfigStore(cluster.config_path).generate()
+            cluster.reload_workers(cluster.config_path)
+            self.generation_report = {k: v for k, v in report.items() if k != "result"}
+            result = report.get("result")
+            if result is not None:
+                try:
+                    self._accept_scan(result)
+                except discover.DiscoveryError as exc:
+                    self.generation_report["warnings"].append(str(exc))
+            else:
+                self.candidates = {}
+                self.inspections = {}
+                self.scanned_at = 0
+            return dict(self.generation_report, hosts=self.snapshot()["hosts"])
+
+    def _accept_scan(self, result):
+        ssh_ips = set(discover.scan_port(result.subnet, 22))
+        local_ips = {i["cidr"].split("/")[0] for i in discover._local_interfaces()}
+        workers = {h.ip: h for h in result.hosts}
+        hosts = {h["ip"]: h for h in result.lan_hosts}
+        for ip in ssh_ips | set(workers):
+            hosts.setdefault(ip, {"ip": ip, "hostname": discover.resolve_hostname(ip)})
+        candidates = {}
+        for ip, host in hosts.items():
+            is_local = ip in local_ips or ip == result.local_ip
+            worker = workers.get(ip)
+            candidates[ip] = dict(
+                ip=ip,
+                hostname=host.get("hostname") or ip,
+                ssh_available=ip in ssh_ips,
+                is_controller=is_local,
+                is_optimus_worker=bool(worker),
+                status=worker.status if worker else None,
+                selectable=ip in ssh_ips and not is_local,
+            )
+        with self.lock:
+            if self.active:
+                raise OnboardingError(
+                    "Wait for provisioning to finish before rescanning."
+                )
+            self.candidates = candidates
+            self.inspections = {}
+            self.scanned_at = time.time()
+            self.subnet = result.subnet
+            self.local_ip = result.local_ip
+        return dict(self.snapshot(), warnings=result.warnings, config_updated=False)
+
+    def selected(self, ips):
+        with self.lock:
+            if not ips or len(ips) > MAX_NODES or len(set(ips)) != len(ips):
+                raise OnboardingError(
+                    f"Select between 1 and {MAX_NODES} distinct workers."
+                )
+            if time.time() - self.scanned_at > SCAN_TTL:
+                raise OnboardingError("LAN scan expired. Scan again before onboarding.")
+            for ip in ips:
+                candidate = self.candidates.get(ip)
+                if not candidate or not candidate["selectable"]:
+                    raise OnboardingError(
+                        "Only SSH-capable workers from the latest LAN scan may be selected."
+                    )
+            return [copy.deepcopy(self.candidates[ip]) for ip in ips]
+
+    def _trust_status(self, ip, key):
+        import paramiko
+
+        for path in (Path.home() / ".ssh/known_hosts", self.state_dir / "known_hosts"):
+            if path.is_file():
+                hosts = paramiko.HostKeys(str(path))
+                known = hosts.lookup(ip)
+                if known:
+                    return "known" if known.get(key.get_name()) == key else "changed"
+        return "unknown"
+
+    def inspect(self, ips):
+        selected = self.selected(ips)
+
+        def one(host):
+            ip = host["ip"]
+            try:
+                key = inspect_host(ip)
+                status = self._trust_status(ip, key)
+                public = dict(
+                    ip=ip,
+                    hostname=host["hostname"],
+                    fingerprint=fingerprint(key),
+                    key_type=key.get_name(),
+                    trust=status,
+                    error=None,
+                )
+                with self.lock:
+                    self.inspections[ip] = dict(key=key, public=public, at=time.time())
+                return public
+            except Exception:
+                return dict(
+                    ip=ip,
+                    hostname=host["hostname"],
+                    error="SSH handshake failed. Check that SSH is enabled and reachable.",
+                )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return {"hosts": list(pool.map(one, selected))}
+
+    def start(self, request):
+        selected = self.selected([n.ip for n in request.nodes])
+        by_ip = {n.ip: n for n in request.nodes}
+        with self.lock:
+            if self.active:
+                raise OnboardingError("A provisioning operation is already running.")
+            keys = {}
+            for host in selected:
+                ip = host["ip"]
+                check = self.inspections.get(ip)
+                if not check or time.time() - check["at"] > SCAN_TTL:
+                    raise OnboardingError(
+                        "Inspect SSH fingerprints before provisioning."
+                    )
+                public = check["public"]
+                node = by_ip[ip]
+                if public["trust"] == "changed":
+                    raise OnboardingError(
+                        "Host key changed. Verify the node and resolve its known_hosts entry before retrying."
+                    )
+                if node.fingerprint != public["fingerprint"]:
+                    raise OnboardingError(
+                        "Host fingerprint does not match the inspected key."
+                    )
+                if public["trust"] == "unknown" and not node.trust:
+                    raise OnboardingError(
+                        "Accept each unknown host fingerprint before provisioning."
+                    )
+                keys[ip] = check["key"]
+            # Retain only bounded, non-sensitive operation state. Credentials stay in thread arguments.
+            operation_id = secrets.token_urlsafe(18)
+            operation = {
+                "id": operation_id,
+                "status": "running",
+                "started_at": time.time(),
+                "nodes": [
+                    dict(
+                        ip=h["ip"],
+                        hostname=h["hostname"],
+                        status="pending",
+                        steps={s: "pending" for s in STEPS},
+                        error=None,
+                    )
+                    for h in selected
+                ],
+            }
+            self.operations[operation_id] = operation
+            while len(self.operations) > 20:
+                self.operations.pop(next(iter(self.operations)))
+            self.active = True
+        thread = threading.Thread(
+            target=self._run, args=(operation_id, request, keys), daemon=True
+        )
+        thread.start()
+        return self.operation(operation_id)
+
+    def operation(self, operation_id):
+        with self.lock:
+            if operation_id not in self.operations:
+                raise OnboardingError("Provisioning operation not found.")
+            return copy.deepcopy(self.operations[operation_id])
+
+    def _step(self, operation_id, ip, step, state, **extra):
+        with self.lock:
+            node = next(
+                n for n in self.operations[operation_id]["nodes"] if n["ip"] == ip
+            )
+            node["steps"][step] = state
+            node.update(extra)
+
+    def _worker_config(self, storage_server):
+        cluster = self.get_cluster()
+        data = asdict(cluster.config)
+        if data["dataset"]["nfs_server"] != storage_server:
+            raise OnboardingError(
+                "Storage server must be saved in the canonical config before deployment."
+            )
+        for path in (
+            data["dataset"]["nfs_export"],
+            data["dataset"]["worker_nfs_mount"],
+            cluster.config.worker_checkpoint_root,
+            data["training"]["checkpoint_nfs_export"],
+            data["cache"]["directory"],
+            data["cache"]["database"],
+        ):
+            if not re.fullmatch(r"/[A-Za-z0-9_./-]+", path) or ".." in Path(path).parts:
+                raise OnboardingError(
+                    "Worker storage paths must be absolute and contain no whitespace or shell characters."
+                )
+        if data["dataset"]["worker_nfs_mount"] == cluster.config.worker_checkpoint_root:
+            raise OnboardingError("Dataset and checkpoint mount points must differ.")
+        return data
+
+    def _run(self, operation_id, request, keys):
+        try:
+            cluster = self.get_cluster()
+            server = (
+                request.storage_server
+                or cluster.config.dataset.nfs_server
+                or self.local_ip
+            )
+            if not server or not re.fullmatch(r"[A-Za-z0-9_.-]+", server):
+                raise OnboardingError("A valid NFS storage server is required.")
+            with self.lock:
+
+                def prepare(data):
+                    data["cluster"]["secret"] = data["cluster"][
+                        "secret"
+                    ] or secrets.token_urlsafe(24)
+                    data["dataset"]["nfs_server"] = server
+
+                update_data(cluster.config_path, prepare)
+                cluster.reload_workers(cluster.config_path)
+                config = self._worker_config(server)
+            torch_version = version("torch").split("+")[0]
+            vision_version = version("torchvision").split("+")[0]
+            with tempfile.TemporaryDirectory(prefix="optimus-onboard-") as temporary:
+                bundle = Path(temporary) / "worker.tar.gz"
+                build_bundle(bundle)
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futures = [
+                        pool.submit(
+                            self._provision,
+                            operation_id,
+                            node,
+                            request,
+                            keys[node.ip],
+                            config,
+                            bundle,
+                            torch_version,
+                            vision_version,
+                        )
+                        for node in request.nodes
+                    ]
+                    for future in as_completed(futures):
+                        future.result()
+            with self.lock:
+                states = [n["status"] for n in self.operations[operation_id]["nodes"]]
+                self.operations[operation_id]["status"] = (
+                    "completed"
+                    if all(s == "ready" for s in states)
+                    else "failed" if all(s == "failed" for s in states) else "partial"
+                )
+        except Exception:
+            # Do not return exception representations which may include credentials or config.
+            with self.lock:
+                operation = self.operations[operation_id]
+                operation["status"] = "failed"
+                for node in operation["nodes"]:
+                    if node["status"] not in ("ready", "failed"):
+                        node["steps"]["preflight"] = "failed"
+                        node.update(
+                            status="failed",
+                            error="Controller could not prepare installation. Check storage paths and installed torch/torchvision packages.",
+                        )
+        finally:
+            request.password = None
+            request.sudo_password = None
+            with self.lock:
+                self.active = False
+                self.operations[operation_id]["finished_at"] = time.time()
+
+    def _provision(
+        self,
+        operation_id,
+        node,
+        request,
+        key,
+        config,
+        bundle,
+        torch_version,
+        vision_version,
+    ):
+        connection = None
+        remote = None
+        step = "ssh"
+        password = request.password.get_secret_value() if request.password else ""
+        sudo_password = (
+            password
+            if request.same_sudo_password
+            else (
+                request.sudo_password.get_secret_value()
+                if request.sudo_password
+                else ""
+            )
+        )
+        try:
+            self._step(operation_id, node.ip, step, "running", status="running")
+            connection = self.connection_factory(
+                node.ip, node.username or request.username, password, sudo_password, key
+            )
+            connection.open()
+            if fingerprint(connection.transport.get_remote_server_key()) != fingerprint(
+                key
+            ):
+                raise OnboardingError("SSH host key changed after inspection.")
+            self._remember(node.ip, key)
+            self._step(operation_id, node.ip, step, "completed")
+            step = "preflight"
+            self._step(operation_id, node.ip, step, "running")
+            result = connection.run(PREFLIGHT, hide=True, timeout=30)
+            identity = json.loads(result.stdout.strip())
+            with self.lock:
+                others = [
+                    n.get("identity", {}).get("hostname")
+                    for n in self.operations[operation_id]["nodes"]
+                    if n["ip"] != node.ip
+                ]
+                if identity["hostname"] in others:
+                    raise OnboardingError(
+                        "Workers must have unique hostnames. Rename this node and retry."
+                    )
+                target = next(
+                    n
+                    for n in self.operations[operation_id]["nodes"]
+                    if n["ip"] == node.ip
+                )
+                target["identity"] = identity
+            connection.sudo("true", hide=True, timeout=20)
+            # Never stop/reinstall a daemon with active training, including another controller's job.
+            running = connection.run(
+                "pgrep -f '[o]ptimus.training.worker_entry'",
+                hide=True,
+                warn=True,
+                timeout=10,
+            )
+            if running.ok:
+                raise OnboardingError(
+                    "Training is active on this node. Stop its job before provisioning."
+                )
+            # Confirm selected peers are reachable through SSH at least; Gloo is checked after installation.
+            self._step(operation_id, node.ip, step, "completed", identity=identity)
+            remote = connection.run(
+                "mktemp -d /tmp/optimus-setup-XXXXXXXX", hide=True, timeout=10
+            ).stdout.strip()
+            if not re.fullmatch(r"/tmp/optimus-setup-[A-Za-z0-9]+", remote):
+                raise OnboardingError("Invalid remote staging directory.")
+            connection.put(str(bundle), remote=remote + "/worker.tar.gz")
+            connection.run(
+                f'tar -xzf {shlex.quote(remote+"/worker.tar.gz")} -C {shlex.quote(remote)}',
+                hide=True,
+                timeout=30,
+            )
+            connection.put(
+                io.StringIO(yaml.safe_dump(config)), remote=remote + "/worker.yaml"
+            )
+            connection.run(
+                f'chmod 600 {shlex.quote(remote+"/worker.yaml")}', hide=True, timeout=10
+            )
+            username = node.username or request.username
+            installer = f'bash {shlex.quote(remote+"/src/optimus/provisioning/installer.sh")} --source {shlex.quote(remote)} --config {shlex.quote(remote+"/worker.yaml")} --user {shlex.quote(username)} --torch-version {shlex.quote(torch_version)} --vision-version {shlex.quote(vision_version)}'
+            for step in ("dependencies", "storage", "daemon"):
+                self._step(operation_id, node.ip, step, "running")
+                connection.sudo(
+                    installer + " --stage " + step,
+                    hide=True,
+                    timeout=1800 if step == "dependencies" else 180,
+                )
+                self._step(operation_id, node.ip, step, "completed")
+            step = "verify"
+            self._step(operation_id, node.ip, step, "running")
+            peer_ips = [peer.ip for peer in request.nodes if peer.ip != node.ip]
+            script = (
+                "import socket,torch; assert torch.distributed.is_gloo_available(), 'Gloo backend unavailable'; peers="
+                + repr(peer_ips)
+                + "; [socket.create_connection((ip,22),timeout=5).close() for ip in peers]"
+            )
+            connection.run(
+                shlex.quote(OptimusConfig.from_dict(config).worker_venv)
+                + " -c "
+                + shlex.quote(script),
+                hide=True,
+                timeout=120,
+            )
+            self._verify(node.ip, config, torch_version, vision_version)
+            self._step(operation_id, node.ip, step, "completed")
+            step = "register"
+            self._step(operation_id, node.ip, step, "running")
+            self._register(
+                node.ip,
+                server=config["dataset"]["nfs_server"],
+                aliases=[identity["hostname"]],
+            )
+            self._step(
+                operation_id, node.ip, step, "completed", status="ready", error=None
+            )
+        except Exception as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, OnboardingError)
+                else {
+                    "ssh": "SSH authentication or host verification failed. Check username, password/key, and fingerprint.",
+                    "preflight": "Preflight failed. Require sudo, 64-bit Linux, Python 3.9+, apt/systemd, 2 GB free disk, and no active training.",
+                    "dependencies": "Dependency installation failed. Check package network access and matching ARM64 torch/torchvision wheel availability.",
+                    "storage": "Storage setup failed. Check NFS exports, current mount sources, and service-user read/write permissions.",
+                    "daemon": "Daemon startup failed. Inspect sudo journalctl -u optimusd on the worker.",
+                    "verify": "Worker verification failed. Check daemon reachability, authentication, package versions, and mounted storage.",
+                    "register": "Worker is installed but registration failed. Check controller config permissions and retry.",
+                }.get(step, "Worker setup failed.")
+            )
+            for secret in (password, sudo_password, config["cluster"]["secret"]):
+                if secret:
+                    message = message.replace(secret, "[redacted]")
+            self._step(
+                operation_id, node.ip, step, "failed", status="failed", error=message
+            )
+        finally:
+            if connection:
+                if remote:
+                    try:
+                        connection.sudo(
+                            "rm -rf -- " + shlex.quote(remote), hide=True, timeout=20
+                        )
+                    except Exception:
+                        pass
+                connection.close()
+
+    def _verify(self, ip, config, torch_version, vision_version):
+        client = WorkerClient(
+            ip,
+            config["controller"]["tcp_port"],
+            cluster_secret=config["cluster"]["secret"],
+        )
+        try:
+            for attempt in range(10):
+                try:
+                    status = client.get_status(timeout=3)
+                    if status.worker_id:
+                        break
+                except Exception:
+                    if attempt == 9:
+                        raise
+                    time.sleep(1)
+            if not status.worker_id:
+                raise OnboardingError(
+                    "The worker API did not return a worker identity."
+                )
+            client.get_resources(timeout=3)
+            _, storage = client.request("GET", "/v1/storage", timeout=5)
+            if (storage.get("torch_version") or "").split("+")[0] != torch_version:
+                raise OnboardingError(
+                    "Worker PyTorch version does not match the controller."
+                )
+            if (storage.get("torchvision_version") or "").split("+")[
+                0
+            ] != vision_version:
+                raise OnboardingError(
+                    "Worker torchvision version does not match the controller."
+                )
+            mounts = {m["target"]: m for m in storage.get("mounts", [])}
+            for target in (
+                config["dataset"]["worker_nfs_mount"],
+                OptimusConfig.from_dict(config).worker_checkpoint_root,
+            ):
+                if target not in mounts:
+                    raise OnboardingError(
+                        "Required NFS mount was not reported by the worker."
+                    )
+        finally:
+            client.close()
+
+    def _register(self, ip, server, aliases=()):
+        with self.lock:
+            cluster = self.get_cluster()
+            candidate_name = self.candidates.get(ip, {}).get("hostname", "")
+            name = preferred_address(ip, candidate_name)
+            known_names = {
+                n.rstrip(".").lower() for n in [*aliases, candidate_name, name, ip] if n
+            }
+            known_names |= {n + ".local" for n in list(known_names) if "." not in n}
+
+            def enroll(data):
+                previous = next(
+                    (
+                        w
+                        for w in data["workers"]
+                        if w["hostname"].rstrip(".").lower() in known_names
+                        or w.get("ip_address") == ip
+                    ),
+                    {},
+                )
+                data["workers"] = [
+                    w
+                    for w in data["workers"]
+                    if w["hostname"].rstrip(".").lower() not in known_names
+                    and w.get("ip_address") != ip
+                ]
+                data["workers"].append(
+                    dict(
+                        previous,
+                        hostname=name,
+                        ip_address=ip,
+                        enabled=True,
+                        port=data["controller"]["tcp_port"],
+                    )
+                )
+                data["dataset"]["nfs_server"] = server
+
+            update_data(cluster.config_path, enroll)
+            cluster.reload_workers(cluster.config_path)
+
+    def _remember(self, ip, key):
+        import paramiko
+
+        with self.lock:
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = self.state_dir / "known_hosts"
+            hosts = (
+                paramiko.HostKeys(str(path)) if path.exists() else paramiko.HostKeys()
+            )
+            hosts.add(ip, key.get_name(), key)
+            fd, name = tempfile.mkstemp(dir=self.state_dir, prefix=".known-hosts-")
+            os.close(fd)
+            try:
+                hosts.save(name)
+                os.chmod(name, 0o600)
+                os.replace(name, path)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)

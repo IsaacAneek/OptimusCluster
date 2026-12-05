@@ -12,6 +12,7 @@ import sys
 import time
 
 from optimus.cluster import OptimusConfig
+from optimus.configuration import config_path
 from optimus.controller.communication import WorkerClientManager
 from optimus.controller.probing import ProbeManager
 
@@ -27,7 +28,7 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        default="config.yaml",
+        default=str(config_path()),
         help="Path to YAML configuration file",
     )
     parser.add_argument(

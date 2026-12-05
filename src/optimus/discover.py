@@ -34,7 +34,9 @@ logger = logging.getLogger("optimus.discover")
 
 DEFAULT_PORT = 45870
 INSTALL_HINT = "Install them with: sudo apt-get install -y nmap avahi-utils"
-DISCOVER_HINT = "Run `optimus discover` (or press Scan in the dashboard) to generate it."
+DISCOVER_HINT = (
+    "Run `optimus discover` (or press Scan in the dashboard) to generate it."
+)
 
 # Interfaces that never carry the cluster LAN.
 _SKIP_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "tailscale", "zt", "wg")
@@ -123,7 +125,9 @@ def parse_nmap_grepable(text: str, port: int) -> List[str]:
 
 def parse_nmap_up_hosts(text: str) -> List[str]:
     """Returns IPs reported ``Status: Up`` in nmap ``-sn -oG`` output."""
-    ips = re.findall(r"^Host:\s+(\d+\.\d+\.\d+\.\d+)\s.*Status:\s+Up", text, re.MULTILINE)
+    ips = re.findall(
+        r"^Host:\s+(\d+\.\d+\.\d+\.\d+)\s.*Status:\s+Up", text, re.MULTILINE
+    )
     return sorted(set(ips), key=lambda s: tuple(int(p) for p in s.split(".")))
 
 
@@ -164,23 +168,76 @@ def _default_iface() -> Optional[str]:
     return parse_default_route_iface(res.stdout) if res.returncode == 0 else None
 
 
-def detect_local_network() -> "tuple[str, str]":
-    """
-    Returns (subnet_cidr, local_ip) for the LAN interface: the default-route
-    interface if there is one, otherwise the first non-virtual interface.
-    """
-    ifaces = _local_interfaces()
-    wanted = _default_iface()
-    candidates = [i for i in ifaces if i["iface"] == wanted] if wanted else []
-    candidates += [i for i in ifaces if not i["iface"].startswith(_SKIP_IFACE_PREFIXES)]
-    for cand in candidates:
-        iface = ipaddress.ip_interface(cand["cidr"])
-        if iface.network.prefixlen < 32:
-            return str(iface.network), str(iface.ip)
+def parse_default_routes(text: str) -> List[Dict[str, Any]]:
+    routes = []
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or fields[0] != "default" or "dev" not in fields:
+            continue
+
+        def value(key, default=""):
+            return (
+                fields[fields.index(key) + 1]
+                if key in fields and fields.index(key) + 1 < len(fields)
+                else default
+            )
+
+        routes.append(
+            dict(
+                interface=value("dev"),
+                gateway=value("via"),
+                metric=int(value("metric", "0")),
+            )
+        )
+    return sorted(routes, key=lambda route: route["metric"])
+
+
+def detect_network(interface: str = "") -> Dict[str, str]:
+    """Read IPv4 addresses and real default gateways from iproute2; never guess .1."""
+    interfaces = _local_interfaces()
+    try:
+        output = (
+            _run(["ip", "-4", "route", "show", "default"], 5) if _which("ip") else None
+        )
+        routes = (
+            parse_default_routes(output.stdout)
+            if output and output.returncode == 0
+            else []
+        )
+    except Exception:
+        routes = []
+    usable = [
+        item
+        for item in interfaces
+        if not item["iface"].startswith(_SKIP_IFACE_PREFIXES)
+    ]
+    if interface:
+        usable = [item for item in usable if item["iface"] == interface]
+    else:
+        order = {
+            route["interface"]: index
+            for index, route in reversed(list(enumerate(routes)))
+        }
+        usable.sort(key=lambda item: order.get(item["iface"], len(routes)))
+    for item in usable:
+        address = ipaddress.ip_interface(item["cidr"])
+        if address.network.prefixlen >= 32:
+            continue
+        route = next((r for r in routes if r["interface"] == item["iface"]), {})
+        return dict(
+            interface=item["iface"],
+            address=str(address.ip),
+            subnet=str(address.network),
+            gateway=route.get("gateway", ""),
+        )
     raise DiscoveryError(
-        "Could not detect the local subnet (no usable interface found). "
-        "Pass it explicitly, e.g. `optimus discover --subnet 192.168.1.0/24`."
+        "Could not detect the local subnet (no usable LAN interface found). Pass --subnet explicitly or configure discovery.interface."
     )
+
+
+def detect_local_network() -> "tuple[str, str]":
+    network = detect_network()
+    return network["subnet"], network["address"]
 
 
 def detect_subnet() -> str:
@@ -230,15 +287,27 @@ def scan_port(subnet: str, port: int, timeout: float = 120.0) -> List[str]:
     if not _which("nmap"):
         raise DiscoveryError(f"nmap is not installed. {INSTALL_HINT}")
     cmd = [
-        "nmap", "-Pn", "-n", "--open", "-T4", "--max-retries", "1",
-        "-p", str(port), "-oG", "-", subnet,
+        "nmap",
+        "-Pn",
+        "-n",
+        "--open",
+        "-T4",
+        "--max-retries",
+        "1",
+        "-p",
+        str(port),
+        "-oG",
+        "-",
+        subnet,
     ]
     try:
         res = _run(cmd, timeout)
     except subprocess.TimeoutExpired:
         raise DiscoveryError(f"nmap scan of {subnet} timed out after {timeout:.0f}s.")
     if res.returncode != 0:
-        raise DiscoveryError(f"nmap failed on {subnet}: {res.stderr.strip() or 'exit ' + str(res.returncode)}")
+        raise DiscoveryError(
+            f"nmap failed on {subnet}: {res.stderr.strip() or 'exit ' + str(res.returncode)}"
+        )
     return parse_nmap_grepable(res.stdout, port)
 
 
@@ -255,7 +324,13 @@ def scan_live_hosts(subnet: str, timeout: float = 120.0) -> List[str]:
 def _verify(host: str, port: int, secret: str, timeout: float):
     from optimus.controller.communication import WorkerClient
 
-    client = WorkerClient(hostname=host, port=port, timeout=timeout, cluster_secret=secret, controller_id="discover")
+    client = WorkerClient(
+        hostname=host,
+        port=port,
+        timeout=timeout,
+        cluster_secret=secret,
+        controller_id="discover",
+    )
     try:
         status = client.get_status()
         return status if status.worker_id else None
@@ -290,14 +365,18 @@ def run_discovery(
 
     do_verify = verify and bool(secret)
     if verify and not secret:
-        result.warnings.append("No cluster secret known; skipped /v1/status verification.")
+        result.warnings.append(
+            "No cluster secret known; skipped /v1/status verification."
+        )
 
     local_ips = {i["cidr"].split("/")[0] for i in _local_interfaces()}
     for ip in scan_port(subnet, port):
         is_local = ip in local_ips
         if is_local and not include_local:
             continue
-        host = DiscoveredHost(ip=ip, hostname=resolve_hostname(ip), port=port, is_local=is_local)
+        host = DiscoveredHost(
+            ip=ip, hostname=resolve_hostname(ip), port=port, is_local=is_local
+        )
         if do_verify:
             status = _verify(ip, port, secret, verify_timeout)
             if status is None:
@@ -317,14 +396,18 @@ def run_discovery(
     try:
         worker_ips = {h.ip for h in result.hosts}
         names = {h.ip: h.hostname for h in result.hosts}
-        for ip in sorted(set(scan_live_hosts(subnet)) | worker_ips,
-                         key=lambda x: tuple(int(p) for p in x.split("."))):
-            result.lan_hosts.append({
-                "ip": ip,
-                "hostname": names.get(ip) or resolve_hostname(ip),
-                "optimusd": ip in worker_ips,
-                "local": ip in local_ips,
-            })
+        for ip in sorted(
+            set(scan_live_hosts(subnet)) | worker_ips,
+            key=lambda x: tuple(int(p) for p in x.split(".")),
+        ):
+            result.lan_hosts.append(
+                {
+                    "ip": ip,
+                    "hostname": names.get(ip) or resolve_hostname(ip),
+                    "optimusd": ip in worker_ips,
+                    "local": ip in local_ips,
+                }
+            )
     except DiscoveryError as e:
         result.warnings.append(f"LAN host sweep failed: {e}")
     return result
@@ -367,7 +450,11 @@ def build_config_dict(
     if result.local_ip and not dataset.get("nfs_server"):
         dataset["nfs_server"] = result.local_ip
 
-    previous = {w["hostname"]: w for w in (data.get("workers") or []) if isinstance(w, dict) and "hostname" in w}
+    previous = {
+        w["hostname"]: w
+        for w in (data.get("workers") or [])
+        if isinstance(w, dict) and "hostname" in w
+    }
     workers: List[Dict[str, Any]] = []
     seen = set()
     for h in result.hosts:
@@ -403,23 +490,9 @@ def write_config(
         with open(base, "r", encoding="utf-8") as f:
             existing = yaml.safe_load(f) or {}
     data = build_config_dict(existing, result, secret=secret, merge=merge)
-    text = _HEADER + yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+    from optimus.configuration import save_data
 
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".yaml", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        if os.path.exists(path):
-            os.chmod(tmp, os.stat(path).st_mode & 0o777)
-        else:
-            os.chmod(tmp, 0o640)  # contains the cluster secret
-        os.replace(tmp, path)
-    except Exception:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    save_data(path, data)
     return data
 
 
@@ -443,17 +516,25 @@ def discover_and_write(
         with open(config_path, "r", encoding="utf-8") as f:
             existing = yaml.safe_load(f) or {}
     eff_secret = secret or (existing.get("cluster") or {}).get("secret") or ""
-    eff_subnet = subnet or (existing.get("discovery") or {}).get("subnet") or None
-    eff_port = port or (existing.get("controller") or {}).get("tcp_port") or DEFAULT_PORT
+    eff_subnet = (
+        subnet or (existing.get("discovery") or {}).get("subnet_override") or None
+    )
+    eff_port = (
+        port or (existing.get("controller") or {}).get("tcp_port") or DEFAULT_PORT
+    )
 
     result = run_discovery(
-        subnet=eff_subnet, port=int(eff_port), secret=eff_secret,
-        verify=verify, include_local=include_local,
+        subnet=eff_subnet,
+        port=int(eff_port),
+        secret=eff_secret,
+        verify=verify,
+        include_local=include_local,
     )
     target = output_path or config_path
     if result.hosts:
         write_config(target, result, secret=secret, merge=merge, base_path=config_path)
     else:
-        result.warnings.append(f"No optimusd hosts found on {result.subnet}:{result.port}; {target} left unchanged.")
+        result.warnings.append(
+            f"No optimusd hosts found on {result.subnet}:{result.port}; {target} left unchanged."
+        )
     return result
-

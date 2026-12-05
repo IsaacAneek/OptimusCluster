@@ -23,6 +23,7 @@ import {
   DiscoveryView,
 } from "./views";
 import "./style.css";
+import { Notice } from "./ui";
 const navigation = [
   {
     id: "overview",
@@ -62,11 +63,13 @@ const navigation = [
   },
 ] as const;
 type View = (typeof navigation)[number]["id"];
-function App() {
+export function App() {
   const [view, setView] = useState<View>("overview");
   const [revision, setRevision] = useState(0);
   const [probing, setProbing] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [configMessage, setConfigMessage] = useState("");
   const overview = usePoll<Overview>("/api/overview", 1000);
   const current = navigation.find((n) => n.id === view)!;
   async function refresh() {
@@ -80,6 +83,30 @@ function App() {
       setActionError(String(e));
     } finally {
       setProbing(false);
+    }
+  }
+  async function generateConfig() {
+    setGenerating(true);
+    setActionError("");
+    setConfigMessage("");
+    try {
+      const result = await api<{
+        config_path: string;
+        network: { subnet: string; gateway: string };
+        warnings: string[];
+      }>("/api/config/generate", {
+        method: "POST",
+        signal: AbortSignal.timeout(300000),
+      });
+      setConfigMessage(
+        `Generated ${result.config_path}. Subnet: ${result.network.subnet || "unavailable"}; gateway: ${result.network.gateway || "none detected"}. ${result.warnings.join(" ")}`,
+      );
+      overview.refresh();
+      setRevision((n) => n + 1);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setGenerating(false);
     }
   }
   return (
@@ -156,12 +183,22 @@ function App() {
                   : "Connecting…"}
             </span>
             <button
+              className="button primary"
+              onClick={generateConfig}
+              disabled={generating || probing}
+              title="Rescan the current LAN, detect routes, regenerate config.yaml, and reload backend settings"
+            >
+              <RefreshCw size={15} className={generating ? "spin" : ""} />
+              {generating ? "Generating…" : "Generate config.yaml"}
+            </button>
+            <button
+              title="Probe configured workers and refresh dashboard data; does not scan the LAN or rewrite config.yaml"
               className="button secondary"
               onClick={refresh}
-              disabled={probing}
+              disabled={probing || generating}
             >
               <RefreshCw size={15} className={probing ? "spin" : ""} />
-              {probing ? "Probing…" : "Refresh cluster"}
+              {probing ? "Probing…" : "Probe Nodes"}
             </button>
           </div>
         </header>
@@ -184,6 +221,7 @@ function App() {
               {actionError}
             </div>
           )}
+          {configMessage && <Notice tone="success">{configMessage}</Notice>}
           <div key={`${view}-${revision}`}>
             {view === "overview" && (
               <OverviewView overview={overview} navigate={setView} />
@@ -210,8 +248,10 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const root = document.getElementById("root");
+if (root)
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );

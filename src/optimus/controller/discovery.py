@@ -182,23 +182,21 @@ class NodeDiscoveryManager:
         Discovers all live hosts on the LAN via Nmap, resolves hostnames via Avahi,
         and identifies Optimus workers vs other network entities.
         """
-        from optimus.discover import detect_subnet
+        from optimus.discover import detect_network
 
-        target_subnet = subnet or self.config.discovery.subnet or detect_subnet()
+        network = detect_network(self.config.discovery.interface)
+        target_subnet = subnet or self.config.discovery.subnet_override or network["subnet"]
         live_ips = self.scan_subnet(target_subnet)
         default_port = self.config.controller.tcp_port or 45870
 
-        # Local controller IP
-        try:
-            controller_ip = socket.gethostbyname(socket.gethostname())
-        except Exception:
-            controller_ip = "127.0.0.1"
+        controller_ip = network["address"]
+        gateway = network["gateway"]
 
         hosts: List[LanHostInfo] = []
 
         for ip in live_ips:
             hostname = self.resolve_ip_to_hostname(ip)
-            is_gw = ip.endswith(".1")
+            is_gw = ip == gateway
             is_ctrl = (ip == controller_ip) or (hostname == self.config.controller.hostname)
 
             # Test if it's an Optimus worker

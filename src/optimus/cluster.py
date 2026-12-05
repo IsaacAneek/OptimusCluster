@@ -9,10 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import yaml
 
-
-DISCOVER_HINT = (
-    "Run `optimus discover` (or press Scan in the dashboard) to generate the worker list."
-)
+DISCOVER_HINT = "Run `optimus discover` (or press Scan in the dashboard) to generate the worker list."
 
 
 class ConfigError(ValueError):
@@ -31,14 +28,34 @@ class ControllerConfig:
     hostname: str = "localhost"
     tcp_port: int = 45870
     dashboard_port: int = 8080
+    dashboard_host: str = "127.0.0.1"
 
 
 @dataclass
 class DiscoveryConfig:
     method: str = "mdns_nmap"
-    scan_interval: int = 30
-    subnet: str = ""  # empty = auto-detect from the local interface
+    scan_interval: int = 30  # reserved; LAN sweeps are startup/button initiated
+    subnet: str = ""  # last scanned subnet, generated; never an implicit override
+    subnet_override: str = ""  # optional explicit scan target
+    interface: str = ""  # optional explicit LAN interface
     use_configured_hosts: bool = True
+
+
+@dataclass
+class NetworkConfig:
+    interface: str = ""
+    address: str = ""
+    subnet: str = ""
+    gateway: str = ""
+    gateway_hostname: str = ""
+    detected_at: str = ""
+
+
+@dataclass
+class DeploymentConfig:
+    install_root: str = "/opt/optimus"
+    worker_config: str = "/etc/optimus/config.yaml"
+    service_unit: str = "/etc/systemd/system/optimusd.service"
 
 
 @dataclass
@@ -47,6 +64,7 @@ class WorkerNodeConfig:
     port: int = 45870
     enabled: bool = True
     worker_id: Optional[str] = None
+    ip_address: str = ""
 
 
 @dataclass
@@ -60,7 +78,7 @@ class CommunicationConfig:
 @dataclass
 class DatasetConfig:
     controller_storage: str = "/srv/datasets"
-    nfs_server: str = ""  # filled in by `optimus discover`; used by deploy/install.sh
+    nfs_server: str = ""  # generated storage identity; consumed by API and worker setup
     nfs_export: str = "/srv/datasets"
     worker_nfs_mount: str = "/mnt/nfs-origin"
     fuse_mount: str = "/mnt/dataset"
@@ -100,6 +118,9 @@ class OptimusConfig:
     cluster: ClusterMetadata = field(default_factory=ClusterMetadata)
     controller: ControllerConfig = field(default_factory=ControllerConfig)
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
+    network: NetworkConfig = field(default_factory=NetworkConfig)
+    deployment: DeploymentConfig = field(default_factory=DeploymentConfig)
+    hosts: List[Dict[str, Any]] = field(default_factory=list)
     workers: List[WorkerNodeConfig] = field(default_factory=list)
     communication: CommunicationConfig = field(default_factory=CommunicationConfig)
     dataset: DatasetConfig = field(default_factory=DatasetConfig)
@@ -130,6 +151,7 @@ class OptimusConfig:
                         port=w.get("port", controller_data.get("tcp_port", 45870)),
                         enabled=w.get("enabled", True),
                         worker_id=w.get("worker_id"),
+                        ip_address=w.get("ip_address", ""),
                     )
                 )
 
@@ -137,6 +159,9 @@ class OptimusConfig:
             cluster=ClusterMetadata(**cluster_data),
             controller=ControllerConfig(**controller_data),
             discovery=DiscoveryConfig(**discovery_data),
+            network=NetworkConfig(**data.get("network", {})),
+            deployment=DeploymentConfig(**data.get("deployment", {})),
+            hosts=data.get("hosts", []),
             workers=workers,
             communication=CommunicationConfig(**communication_data),
             dataset=DatasetConfig(**dataset_data),
@@ -149,17 +174,38 @@ class OptimusConfig:
         return config
 
     @classmethod
-    def load(cls, config_path: str = "config.yaml") -> "OptimusConfig":
-        path = Path(config_path)
+    def load(cls, config_path: str = None) -> "OptimusConfig":
+        from optimus.configuration import config_path as canonical_path
+        path = canonical_path(config_path)
         if not path.is_file():
             raise FileNotFoundError(
-                f"Configuration file not found: {config_path}. {DISCOVER_HINT}"
+                f"Configuration file not found: {path}. {DISCOVER_HINT}"
             )
 
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
 
         return cls.from_dict(data)
+
+    @property
+    def worker_checkpoint_root(self) -> str:
+        return (
+            self.training.worker_checkpoint_directory
+            or self.training.checkpoint_directory
+        )
+
+    @property
+    def worker_code_root(self) -> str:
+        return str(Path(self.deployment.install_root) / "code")
+
+    @property
+    def worker_venv(self) -> str:
+        return str(Path(self.deployment.install_root) / "venv")
+
+    @property
+    def worker_log_root(self) -> str:
+        path = Path(self.logging.directory)
+        return str(path if path.is_absolute() else Path(self.worker_code_root) / path)
 
     def require_workers(self) -> None:
         """Errors clearly when the generated host list is missing or empty."""
@@ -187,5 +233,5 @@ class OptimusConfig:
             raise ValueError("scheduler.default_workers must be >= 1.")
 
 
-def load_config(path: str = "config.yaml") -> OptimusConfig:
+def load_config(path: str = None) -> OptimusConfig:
     return OptimusConfig.load(path)
