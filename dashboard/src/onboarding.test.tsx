@@ -203,3 +203,29 @@ it("shows the actual failed command output in a node workflow", async () => {
   expect(screen.getByLabelText("pi03 · Dependencies").textContent).toContain("ERROR: No matching distribution");
   expect(screen.getByRole("link", { name: "Download log" }).getAttribute("href")).toContain("/nodes/10.0.0.2/log");
 });
+
+it("stops only the selected node and shows cancellation after acknowledgement", async () => {
+  const nodes = ["pi03", "pi02"].map((hostname, i) => ({
+    ip: `10.0.0.${i + 2}`, hostname, status: "running",
+    steps: { ssh: "completed", dependencies: "running", register: "pending" },
+    log_text: "Installing torch…", step_output: { dependencies: "Installing torch…" },
+  }));
+  vi.mocked(fetch).mockImplementation((url, options) => {
+    const path = String(url);
+    if (path.endsWith("/nodes/10.0.0.2/stop")) {
+      expect(options?.method).toBe("POST");
+      nodes[0].status = "cancelled";
+      nodes[0].steps.dependencies = "cancelled";
+      nodes[0].steps.register = "skipped";
+      return respond({ status: "stopping" });
+    }
+    return respond(path.includes("/operations/") ? { id: "op", status: "running", nodes: structuredClone(nodes) }
+      : { hosts: [], active_operation: "op" });
+  });
+  render(<DiscoveryView onScan={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Stop installation on pi03" }));
+  await screen.findByLabelText("pi03 Dependencies: cancelled");
+  expect(screen.queryByRole("button", { name: "Stop installation on pi03" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Stop installation on pi02" })).toBeTruthy();
+  expect(screen.getByLabelText("pi02 Dependencies: running")).toBeTruthy();
+});

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Circle, CircleDot, LoaderCircle, XCircle, Network, Search, ShieldCheck } from "lucide-react";
+import { Circle, CircleDot, LoaderCircle, XCircle, Network, Search, ShieldCheck, Square } from "lucide-react";
 import { api, usePoll } from "./api";
 import { LogConsole } from "./monitoring";
 import { Badge, Empty, LoadState, Modal, Notice, Panel, Table } from "./ui";
@@ -39,6 +39,8 @@ type OperationNode = {
   steps: Record<string, string>;
   error?: string;
   log_text?: string;
+  stop_requested?: boolean;
+  stop_error?: string;
   log_truncated?: boolean;
   step_output?: Record<string, string>;
   step_started_at?: Record<string, number>;
@@ -492,6 +494,8 @@ function OperationProgress({
                   ? "JOB_RUNNING"
                   : status === "completed"
                     ? "JOB_COMPLETED"
+                    : status === "cancelled"
+                      ? "CANCELLED"
                     : status === "failed"
                       ? "JOB_FAILED"
                       : "UNCONFIRMED"
@@ -503,7 +507,7 @@ function OperationProgress({
             </span>
           </div>
           <div className="workflow-nodes">
-            {poll.data.nodes.map(n => <NodeWorkflow key={n.ip} node={n} operationId={id} />)}
+            {poll.data.nodes.map(n => <NodeWorkflow key={n.ip} node={n} operationId={id} refresh={poll.refresh} />)}
           </div>
         </>
       )}
@@ -511,15 +515,39 @@ function OperationProgress({
   );
 }
 
-function NodeWorkflow({ node: n, operationId }: { node: OperationNode; operationId: string }) {
+function NodeWorkflow({ node: n, operationId, refresh }: { node: OperationNode; operationId: string; refresh: () => void }) {
   const [selected, setSelected] = useState<string>();
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState("");
+  const cancellable = ["pending", "running", "stopping"].includes(n.status);
+  const waitingForStop = n.status === "stopping" && !n.stop_error;
+  async function stop() {
+    setStopping(true);
+    setStopError("");
+    try {
+      await api(`/api/onboarding/operations/${encodeURIComponent(operationId)}/nodes/${encodeURIComponent(n.ip)}/stop`, { method: "POST" });
+      refresh();
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : String(error));
+      refresh();
+    } finally {
+      setStopping(false);
+    }
+  }
   const current = stages.find(([step]) => n.steps[step] === "failed")?.[0]
     ?? stages.find(([step]) => n.steps[step] === "running")?.[0] ?? "all";
   const active = selected ?? current;
   return <article className="workflow-node">
     <div className="workflow-heading"><div><h3>{n.identity?.hostname ?? n.hostname}</h3><small>{n.ip}{n.identity ? ` · ${n.identity.architecture} · Python ${n.identity.python}` : ""}</small></div>
-      <Badge status={n.status === "ready" ? "AVAILABLE" : n.status === "failed" ? "ERROR" : n.status === "running" ? "JOB_RUNNING" : "PENDING"} />
+      <div className="workflow-actions"><Badge status={n.status === "ready" ? "AVAILABLE" : n.status === "failed" ? "ERROR" : n.status === "cancelled" ? "CANCELLED" : n.status === "stopping" ? "STOPPING" : n.status === "running" ? "JOB_RUNNING" : "PENDING"} />
+        {cancellable && <button className="button danger" onClick={stop} disabled={stopping || waitingForStop} aria-label={`Stop installation on ${n.hostname}`} title="Send SIGINT (Ctrl+C) to this node's installer and cancel subsequent steps">
+          {stopping || waitingForStop ? <LoaderCircle size={15} className="spin" /> : <Square size={15} />}
+          {stopping || waitingForStop ? "Stopping…" : n.stop_error ? "Retry stop" : "Stop"}
+        </button>}
+      </div>
     </div>
+    {(stopError || n.stop_error) && <div className="inset"><Notice tone="error">{stopError || n.stop_error}</Notice></div>}
+    {n.status === "stopping" && <p className="inset muted">Stop requested. Waiting for the installer on this node to exit.</p>}
     {n.error && <div className="inset"><Notice tone="error"><pre className="installation-error">{n.error}</pre></Notice></div>}
     <div className="workflow-layout">
       <div className="workflow-steps" aria-label={`${n.hostname} installation steps`}>
@@ -527,7 +555,7 @@ function NodeWorkflow({ node: n, operationId }: { node: OperationNode; operation
           const state = n.steps[step] ?? "pending";
           const started = n.step_started_at?.[step];
           const ended = n.step_finished_at?.[step] ?? Date.now() / 1000;
-          const Icon = state === "running" ? LoaderCircle : state === "failed" ? XCircle : state === "completed" ? CircleDot : Circle;
+          const Icon = state === "running" ? LoaderCircle : state === "failed" ? XCircle : state === "completed" ? CircleDot : state === "cancelled" ? Square : Circle;
           return <button key={step} className={`workflow-step ${state} ${active === step ? "selected" : ""}`} onClick={() => setSelected(step)} aria-label={`${n.hostname} ${label}: ${state}`}>
             <Icon size={17} className={state === "running" ? "spin" : ""} /><span>{label}<small>{state}</small></span>
             {started && <small>{Math.max(0, Math.round(ended - started))}s</small>}

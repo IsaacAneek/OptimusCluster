@@ -66,6 +66,9 @@ class OptimusDaemon:
         self._running = False
 
     def start(self) -> None:
+        from optimus.provisioning.cpu import verify_cpu_build
+        build = verify_cpu_build()
+        logger.info("Verified CPU-only PyTorch %s (Gloo available)", build["torch"])
         logger.info(f"Starting optimusd '{self.worker_id}' on {self.hostname}:{self.port}")
         self.server.start()
         self._running = True

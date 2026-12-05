@@ -39,10 +39,11 @@ if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
   apt-get install -y python3 python3-venv python3-pip nfs-common avahi-utils libopenblas0 libgomp1
   mkdir -p "$INSTALL_ROOT"
   python3 -m venv "$VENV"
-  PYTHONUNBUFFERED=1 "$VENV/bin/python" -m pip install --progress-bar off --disable-pip-version-check "torch==$TORCH_VERSION" "torchvision==$VISION_VERSION" pyyaml psutil protobuf
+  PYTHONPATH="$SOURCE/src" PYTHONUNBUFFERED=1 "$VENV/bin/python" -m optimus.provisioning.cpu --install --torch-version "$TORCH_VERSION" --vision-version "$VISION_VERSION"
+  PYTHONUNBUFFERED=1 "$VENV/bin/python" -m pip install --progress-bar off --disable-pip-version-check pyyaml psutil protobuf
   # Keep framework versions pinned; do not bring controller/Fabric dependencies onto workers.
   "$VENV/bin/python" -m pip install --disable-pip-version-check --no-deps --force-reinstall "$SOURCE"
-  "$VENV/bin/python" -c 'import torch, torchvision, yaml, psutil; assert torch.distributed.is_available()'
+  "$VENV/bin/python" -m optimus.provisioning.cpu --torch-version "$TORCH_VERSION" --vision-version "$VISION_VERSION"
   install -d -m 0755 "$(dirname "$WORKER_CONFIG")"
   install -m 0640 -o root -g "$GROUP" "$CONFIG" "$WORKER_CONFIG"
   # Training factories ship in the explicit, controller-built code bundle.

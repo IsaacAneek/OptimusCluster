@@ -50,6 +50,10 @@ class OnboardingError(ValueError):
     pass
 
 
+class InstallationCancelled(Exception):
+    pass
+
+
 def fingerprint(key):
     return "SHA256:" + base64.b64encode(
         hashlib.sha256(key.asbytes()).digest()
@@ -176,6 +180,7 @@ class ProvisioningManager:
         self.active = False
         self.generation_report = None
         self.log_writers = {}
+        self.controls = {}
 
     def snapshot(self):
         with self.lock:
@@ -368,6 +373,10 @@ class ProvisioningManager:
                 ],
             }
             self.operations[operation_id] = operation
+            for host in selected:
+                self.controls[(operation_id, host["ip"])] = dict(
+                    cancel=threading.Event()
+                )
             while len(self.operations) > 20:
                 expired = next(iter(self.operations))
                 self.operations.pop(expired)
@@ -387,8 +396,72 @@ class ProvisioningManager:
                 raise OnboardingError("Provisioning operation not found.")
             return copy.deepcopy(self.operations[operation_id])
 
+    def _check_cancel(self, operation_id, ip):
+        with self.lock:
+            control = self.controls.get((operation_id, ip))
+            if control and control["cancel"].is_set():
+                raise InstallationCancelled("Installation stopped by the user.")
+
+    @staticmethod
+    def _interrupt_command(remote, action):
+        return (
+            f'env PYTHONPATH={shlex.quote(remote + "/src")} python3 '
+            f"-m optimus.provisioning.interrupt {action} "
+            f'--state-file {shlex.quote(remote + "/installer-process.json")}'
+        )
+
+    def stop_node(self, operation_id, ip):
+        with self.lock:
+            operation = self.operations.get(operation_id)
+            node = (
+                next((n for n in operation["nodes"] if n["ip"] == ip), None)
+                if operation
+                else None
+            )
+            if node is None:
+                raise OnboardingError("Unknown operation or node.")
+            if node["status"] not in ("pending", "running", "stopping"):
+                return copy.deepcopy(node)
+            control = self.controls[(operation_id, ip)]
+            control["cancel"].set()
+            node.update(status="stopping", stop_requested=True, stop_error=None)
+            self._append_log(
+                operation_id, ip, "[stop] Ctrl+C requested for this node.\n"
+            )
+            connection, remote = control.get("connection"), control.get("remote")
+        if connection is not None and remote:
+            output = NodeOutput(
+                lambda text: self._append_log(operation_id, ip, text),
+                control.get("sensitive", ()),
+            )
+            try:
+                connection.sudo(
+                    self._interrupt_command(remote, "signal"),
+                    hide=False,
+                    out_stream=output,
+                    err_stream=output,
+                    pty=False,
+                    timeout=15,
+                )
+            except Exception as exc:
+                message = redact(
+                    f"Sending SIGINT: {type(exc).__name__}: {exc}",
+                    control.get("sensitive", ()),
+                )
+                with self.lock:
+                    if node["status"] != "cancelled":
+                        node["stop_error"] = message
+                        self._append_log(operation_id, ip, message + "\n")
+                        raise OnboardingError(message)
+            finally:
+                output.finish()
+        with self.lock:
+            return copy.deepcopy(node)
+
     def _step(self, operation_id, ip, step, state, **extra):
         with self.lock:
+            if state in ("running", "completed"):
+                self._check_cancel(operation_id, ip)
             node = next(
                 n for n in self.operations[operation_id]["nodes"] if n["ip"] == ip
             )
@@ -511,7 +584,15 @@ class ProvisioningManager:
                 self.operations[operation_id]["status"] = (
                     "completed"
                     if all(s == "ready" for s in states)
-                    else "failed" if all(s == "failed" for s in states) else "partial"
+                    else (
+                        "cancelled"
+                        if all(s == "cancelled" for s in states)
+                        else (
+                            "failed"
+                            if all(s == "failed" for s in states)
+                            else "partial"
+                        )
+                    )
                 )
         except Exception as exc:
             sensitive = [
@@ -533,7 +614,7 @@ class ProvisioningManager:
                 operation = self.operations[operation_id]
                 operation["status"] = "failed"
                 for node in operation["nodes"]:
-                    if node["status"] not in ("ready", "failed"):
+                    if node["status"] not in ("ready", "failed", "cancelled"):
                         node["steps"]["preflight"] = "failed"
                         node.update(status="failed", error=detail)
                         self._append_log(operation_id, node["ip"], detail + "\n")
@@ -543,6 +624,9 @@ class ProvisioningManager:
             with self.lock:
                 self.active = False
                 self.operations[operation_id]["finished_at"] = time.time()
+                for key in list(self.controls):
+                    if key[0] == operation_id:
+                        self.controls.pop(key)
 
     def _provision(
         self,
@@ -570,8 +654,13 @@ class ProvisioningManager:
         )
         sensitive = (password, sudo_password, config["cluster"]["secret"])
         was_active = False
+        with self.lock:
+            control = self.controls[(operation_id, node.ip)]
+            control["sensitive"] = sensitive
 
-        def execute(method, command, **kwargs):
+        def execute(method, command, ignore_cancel=False, **kwargs):
+            if not ignore_cancel:
+                self._check_cancel(operation_id, node.ip)
             # Invoke writes stdout/stderr here while the remote command is running.
             # Nothing is printed or persisted before credential redaction.
             stdout = NodeOutput(
@@ -582,7 +671,7 @@ class ProvisioningManager:
             )
             self._append_log(operation_id, node.ip, redact(f"$ {command}\n", sensitive))
             try:
-                return getattr(connection, method)(
+                result = getattr(connection, method)(
                     command,
                     hide=False,
                     out_stream=stdout,
@@ -590,6 +679,13 @@ class ProvisioningManager:
                     pty=False,
                     **kwargs,
                 )
+                if not ignore_cancel:
+                    self._check_cancel(operation_id, node.ip)
+                return result
+            except Exception:
+                if not ignore_cancel:
+                    self._check_cancel(operation_id, node.ip)
+                raise
             finally:
                 stdout.finish()
                 stderr.finish()
@@ -605,6 +701,8 @@ class ProvisioningManager:
             ):
                 raise OnboardingError("SSH host key changed after inspection.")
             self._remember(node.ip, key)
+            with self.lock:
+                control["connection"] = connection
             self._step(operation_id, node.ip, step, "completed")
             step = "preflight"
             self._step(operation_id, node.ip, step, "running")
@@ -651,6 +749,8 @@ class ProvisioningManager:
                 f'tar -xzf {shlex.quote(remote+"/worker.tar.gz")} -C {shlex.quote(remote)}',
                 timeout=30,
             )
+            with self.lock:
+                control["remote"] = remote
             connection.put(
                 io.StringIO(yaml.safe_dump(config)), remote=remote + "/worker.yaml"
             )
@@ -670,7 +770,11 @@ class ProvisioningManager:
                 self._step(operation_id, node.ip, step, "running")
                 execute(
                     "sudo",
-                    installer + " --stage " + step,
+                    self._interrupt_command(remote, "run")
+                    + " -- "
+                    + installer
+                    + " --stage "
+                    + step,
                     timeout=1800 if step == "dependencies" else 180,
                 )
                 self._step(operation_id, node.ip, step, "completed")
@@ -678,7 +782,8 @@ class ProvisioningManager:
             self._step(operation_id, node.ip, step, "running")
             peer_ips = [peer.ip for peer in request.nodes if peer.ip != node.ip]
             script = (
-                "import socket,torch; assert torch.distributed.is_gloo_available(), 'Gloo backend unavailable'; peers="
+                "import socket; from optimus.provisioning.cpu import verify_cpu_build; "
+                "print(verify_cpu_build()); peers="
                 + repr(peer_ips)
                 + "; [socket.create_connection((ip,22),timeout=5).close() for ip in peers]"
             )
@@ -689,19 +794,30 @@ class ProvisioningManager:
                 + shlex.quote(script),
                 timeout=120,
             )
-            self._verify(node.ip, config, torch_version, vision_version)
+            self._verify(
+                node.ip,
+                config,
+                torch_version,
+                vision_version,
+                cancel_check=lambda: self._check_cancel(operation_id, node.ip),
+            )
             self._step(operation_id, node.ip, step, "completed")
             step = "register"
             self._step(operation_id, node.ip, step, "running")
-            self._register(
-                node.ip,
-                server=config["dataset"]["nfs_server"],
-                aliases=[identity["hostname"]],
-            )
-            self._step(
-                operation_id, node.ip, step, "completed", status="ready", error=None
-            )
+            with self.lock:
+                self._check_cancel(operation_id, node.ip)
+                self._register(
+                    node.ip,
+                    server=config["dataset"]["nfs_server"],
+                    aliases=[identity["hostname"]],
+                )
+                self._step(
+                    operation_id, node.ip, step, "completed", status="ready", error=None
+                )
         except Exception as exc:
+            cancelled = (
+                isinstance(exc, InstallationCancelled) or control["cancel"].is_set()
+            )
             result = getattr(exc, "result", None)
             detail = f"{step}: {type(exc).__name__}: {exc}"
             if result is not None:
@@ -713,6 +829,8 @@ class ProvisioningManager:
                     + str(getattr(result, "stdout", ""))
                 )
             message = redact(detail, sensitive)
+            if cancelled:
+                message = "[stop] Installation cancelled; no further steps will run on this node."
             self._append_log(operation_id, node.ip, message + "\n")
             if was_active and step in ("dependencies", "storage"):
                 try:
@@ -721,7 +839,12 @@ class ProvisioningManager:
                         node.ip,
                         "[recovery] Restarting the previously active daemon.\n",
                     )
-                    execute("sudo", "systemctl start optimusd.service", timeout=30)
+                    execute(
+                        "sudo",
+                        "systemctl start optimusd.service",
+                        timeout=30,
+                        ignore_cancel=True,
+                    )
                 except Exception as recovery_error:
                     recovery = redact(
                         f"[recovery] {type(recovery_error).__name__}: {recovery_error}\n",
@@ -733,20 +856,35 @@ class ProvisioningManager:
                 operation_id,
                 node.ip,
                 step,
-                "failed",
-                status="failed",
-                error=message[-8192:],
+                "cancelled" if cancelled else "failed",
+                status="cancelled" if cancelled else "failed",
+                error=None if cancelled else message[-8192:],
             )
+            if cancelled:
+                with self.lock:
+                    target = next(
+                        n
+                        for n in self.operations[operation_id]["nodes"]
+                        if n["ip"] == node.ip
+                    )
+                    for stage, state in target["steps"].items():
+                        if state == "pending":
+                            target["steps"][stage] = "skipped"
         finally:
             if connection:
                 if remote:
                     try:
-                        execute("sudo", "rm -rf -- " + shlex.quote(remote), timeout=20)
+                        execute(
+                            "sudo",
+                            "rm -rf -- " + shlex.quote(remote),
+                            timeout=20,
+                            ignore_cancel=True,
+                        )
                     except Exception:
                         pass
                 connection.close()
 
-    def _verify(self, ip, config, torch_version, vision_version):
+    def _verify(self, ip, config, torch_version, vision_version, cancel_check=None):
         client = WorkerClient(
             ip,
             config["controller"]["tcp_port"],
@@ -754,6 +892,8 @@ class ProvisioningManager:
         )
         try:
             for attempt in range(10):
+                if cancel_check:
+                    cancel_check()
                 try:
                     status = client.get_status(timeout=3)
                     if status.worker_id:

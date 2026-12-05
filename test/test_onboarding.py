@@ -268,6 +268,81 @@ def test_package_output_is_visible_before_remote_command_finishes(setup, key, mo
     assert not manager.active
 
 
+def test_stop_interrupts_only_selected_node_and_skips_registration(setup, key, monkeypatch):
+    import threading
+    manager, cluster = setup
+    inspect(manager, key, monkeypatch)
+    connection = fake_connection(key)
+    running, interrupted = threading.Event(), threading.Event()
+    def sudo(command, **kwargs):
+        if '--stage dependencies' in command:
+            assert 'optimus.provisioning.interrupt run' in command
+            running.set()
+            assert interrupted.wait(5)
+            raise RuntimeError('remote installer exited 130')
+        if 'optimus.provisioning.interrupt signal' in command:
+            kwargs['out_stream'].write('Sent SIGINT (Ctrl+C) to installer process group.\n')
+            interrupted.set()
+    connection.sudo.side_effect = sudo
+    manager.connection_factory = Mock(return_value=connection)
+    monkeypatch.setattr(module, 'build_bundle', lambda p: p.write_bytes(b'bundle'))
+    manager._verify = Mock()
+    data = manager.start(request(key))
+    try:
+        assert running.wait(3)
+        with pytest.raises(OnboardingError, match='Unknown'):
+            manager.stop_node(data['id'], '10.0.0.99')
+        assert not interrupted.is_set()
+        manager.stop_node(data['id'], '10.0.0.2')
+    finally:
+        interrupted.set()
+    deadline = time.time() + 3
+    while manager.active and time.time() < deadline:
+        time.sleep(.01)
+    assert not manager.active
+    result = manager.operation(data['id'])
+    node = result['nodes'][0]
+    assert result['status'] == node['status'] == 'cancelled'
+    assert node['steps']['dependencies'] == 'cancelled'
+    assert node['steps']['daemon'] == node['steps']['register'] == 'skipped'
+    assert 'Sent SIGINT' in node['log_text']
+    assert not cluster.config.workers
+    manager._verify.assert_not_called()
+    signal_count = sum('interrupt signal' in c.args[0] for c in connection.sudo.call_args_list)
+    assert manager.stop_node(data['id'], '10.0.0.2')['status'] == 'cancelled'
+    assert sum('interrupt signal' in c.args[0] for c in connection.sudo.call_args_list) == signal_count
+
+
+def test_stop_endpoint_requires_local_same_origin_client():
+    manager = Mock()
+    manager.stop_node.return_value = dict(status='stopping')
+    app = FastAPI()
+    app.include_router(create_router(manager))
+    route = '/api/onboarding/operations/op/nodes/10.0.0.2/stop'
+    local = TestClient(app, client=('127.0.0.1', 1234), base_url='http://localhost')
+    assert local.post(route, headers={'Origin':'https://evil.example'}).status_code == 403
+    lan = TestClient(app, client=('192.0.2.4', 1234), base_url='http://localhost')
+    assert lan.post(route).status_code == 403
+    manager.stop_node.assert_not_called()
+    assert local.post(route).status_code == 202
+    manager.stop_node.assert_called_once_with('op', '10.0.0.2')
+
+
+def test_stopping_queued_node_leaves_other_nodes_untouched(setup):
+    import threading
+    manager, _ = setup
+    manager.operations['queued'] = dict(status='running', nodes=[
+        dict(ip=ip, status='pending', steps={s:'pending' for s in STEPS})
+        for ip in ('10.0.0.2', '10.0.0.3')])
+    for ip in ('10.0.0.2', '10.0.0.3'):
+        manager.controls[('queued', ip)] = dict(cancel=threading.Event())
+    result = manager.stop_node('queued', '10.0.0.2')
+    assert result['status'] == 'stopping'
+    assert manager.controls[('queued','10.0.0.2')]['cancel'].is_set()
+    assert not manager.controls[('queued','10.0.0.3')]['cancel'].is_set()
+    assert manager.operation('queued')['nodes'][1]['status'] == 'pending'
+
+
 def test_fabric_connection_rejects_unknown_or_changed_keys(key):
     connection = module.make_connection("192.0.2.4", "pi", "password", "sudo", key)
     assert isinstance(connection.client._policy, paramiko.RejectPolicy)

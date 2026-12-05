@@ -56,6 +56,27 @@ def same_origin(request):
         )
 
 
+def local_provisioning(request):
+    same_origin(request)
+    # SSH keys/agent can grant sudo access too. Keep the MVP's unauthenticated
+    # dashboard from becoming a remotely callable provisioning service.
+    try:
+        local_client = bool(
+            request.client and ipaddress.ip_address(request.client.host).is_loopback
+        )
+    except ValueError:
+        local_client = False
+    if not local_client or request.url.hostname not in (
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    ):
+        raise HTTPException(
+            403,
+            "Provision workers from the localhost dashboard on this PC, or through an SSH tunnel.",
+        )
+
+
 class PrivateValidationRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -100,24 +121,7 @@ def create_router(manager):
 
     @router.post("/provision", status_code=202)
     def provision(body: ProvisionRequest, request: Request):
-        same_origin(request)
-        # SSH keys/agent can grant sudo access too. Keep the MVP's unauthenticated
-        # dashboard from becoming a remotely callable provisioning service.
-        try:
-            local_client = bool(
-                request.client and ipaddress.ip_address(request.client.host).is_loopback
-            )
-        except ValueError:
-            local_client = False
-        if not local_client or request.url.hostname not in (
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        ):
-            raise HTTPException(
-                403,
-                "Provision workers from the localhost dashboard on this PC, or through an SSH tunnel.",
-            )
+        local_provisioning(request)
         try:
             return manager.start(body)
         except OnboardingError as exc:
@@ -130,13 +134,25 @@ def create_router(manager):
         except OnboardingError:
             raise HTTPException(404, "Provisioning operation not found.")
 
+    @router.post("/operations/{operation_id}/nodes/{ip}/stop", status_code=202)
+    async def stop_node(operation_id: str, ip: str, request: Request):
+        local_provisioning(request)
+        try:
+            return await asyncio.to_thread(manager.stop_node, operation_id, ip)
+        except OnboardingError as exc:
+            raise HTTPException(
+                404 if str(exc).startswith("Unknown operation") else 409, str(exc)
+            )
+
     @router.get("/operations/{operation_id}/nodes/{ip}/log")
     def operation_log(operation_id: str, ip: str):
         try:
             path = manager.log_path(operation_id, ip)
             if not path.is_file():
                 raise OnboardingError("No output has been recorded for this node yet.")
-            return FileResponse(path, media_type="text/plain", filename=f"{ip}-installation.log")
+            return FileResponse(
+                path, media_type="text/plain", filename=f"{ip}-installation.log"
+            )
         except OnboardingError as exc:
             raise HTTPException(404, str(exc))
 
