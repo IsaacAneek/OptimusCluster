@@ -202,11 +202,46 @@ def test_full_flow_registers_only_verified_worker_and_clears_credentials(
     assert body.password is None and body.sudo_password is None
     assert "login-password" not in json.dumps(data)
     assert "cluster-secret" not in json.dumps(data)
+    import shlex
+
+    verification = next(
+        shlex.split(c.args[0])
+        for c in connection.run.call_args_list
+        if "from optimus.provisioning.cpu import verify_cpu_build" in c.args[0]
+    )
+    assert verification[:2] == [cluster.config.worker_venv + "/bin/python", "-c"]
     connection.close.assert_called_once()
     assert any(
         "rm -rf -- /tmp/optimus-setup-" in c.args[0]
         for c in connection.sudo.call_args_list
     )
+
+
+def test_backend_restart_cannot_start_over_an_existing_remote_installer(
+    setup, key, monkeypatch
+):
+    manager, _ = setup
+    inspect(manager, key, monkeypatch)
+    connection = fake_connection(key)
+
+    def sudo(command, **kwargs):
+        if command == module.INSTALLER_GUARD:
+            raise RuntimeError(
+                "Another Optimus installer is still running on this node"
+            )
+
+    connection.sudo.side_effect = sudo
+    manager.connection_factory = Mock(return_value=connection)
+    monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
+    result = manager.start(request(key))
+    deadline = time.time() + 3
+    while manager.active and time.time() < deadline:
+        time.sleep(0.01)
+    assert not manager.active
+    node = manager.operation(result["id"])["nodes"][0]
+    assert node["steps"]["preflight"] == "failed"
+    assert "Another Optimus installer" in node["error"]
+    assert not any("--stage " in c.args[0] for c in connection.sudo.call_args_list)
 
 
 def test_storage_failure_never_registers_and_is_retryable(setup, key, monkeypatch):
@@ -286,6 +321,10 @@ def test_uninstall_removes_worker_registration_only_after_cleanup(
     commands = [c.args[0] for c in connection.sudo.call_args_list]
     assert any("--stage uninstall" in c for c in commands)
     assert not any("--stage dependencies" in c for c in commands)
+    assert not any(
+        "optimus.provisioning.resources" in c.args[0]
+        for c in connection.run.call_args_list
+    )
     manager._verify.assert_not_called()
     with pytest.raises(OnboardingError, match="expired"):
         manager.start_maintenance(body)
@@ -325,6 +364,17 @@ def test_reinitialize_runs_cleanup_then_complete_install(setup, key, monkeypatch
         if "--stage " in c
     ]
     assert stages == ["reinitialize", "repository", "dependencies", "storage", "daemon"]
+    timeline = [c.args[0] for c in connection.mock_calls if c[0] in ("run", "sudo")]
+    cleanup_index = next(
+        i for i, c in enumerate(timeline) if "--stage reinitialize" in c
+    )
+    resources_index = next(
+        i for i, c in enumerate(timeline) if "optimus.provisioning.resources" in c
+    )
+    repository_index = next(
+        i for i, c in enumerate(timeline) if "--stage repository" in c
+    )
+    assert cleanup_index < resources_index < repository_index
 
 
 def test_dependency_failure_exposes_exact_error_redacts_and_recovers(

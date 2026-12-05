@@ -126,6 +126,47 @@ def test_busy_mount_aborts_without_deleting_data(cleanup_fixture, monkeypatch):
     assert "# BEGIN OPTIMUS" in fstab.read_text()
 
 
+def test_pre_manifest_partial_venv_can_be_reinitialized(
+    cleanup_fixture, tmp_path, capsys
+):
+    config, root, fstab, _, _, _ = cleanup_fixture
+    (root / lifecycle.MANIFEST).unlink()
+    legacy = tmp_path / "home/user/OptimusDL"
+    (legacy / "src/optimus").mkdir(parents=True)
+    (tmp_path / "units/optimusd.service").write_text(
+        f"[Service]\nWorkingDirectory={legacy}\nExecStart=/bin/false -m optimus.worker.optimusd\n"
+    )
+    (root / "venv/pyvenv.cfg").write_text(
+        f"home = /usr/bin\nversion = 3.11.2\ncommand = /usr/bin/python3 -m venv {root}/venv\n"
+    )
+    lifecycle.cleanup(
+        config,
+        pwd.getpwuid(os.getuid()).pw_name,
+        remove_packages=False,
+        fstab_path=fstab,
+    )
+    assert not (root / "venv").exists()
+    assert (root / lifecycle.MANIFEST).is_file()
+    assert "legacy partial Optimus installation" in capsys.readouterr().out
+    assert (tmp_path / "shared-server-data/shared.txt").read_text() == "server data"
+
+
+def test_partial_venv_does_not_authorize_deleting_unidentified_files(
+    cleanup_fixture, tmp_path
+):
+    config, root, fstab, _, commands, _ = cleanup_fixture
+    (root / lifecycle.MANIFEST).unlink()
+    (tmp_path / "units/optimusd.service").unlink()
+    (root / "venv/pyvenv.cfg").write_text(
+        f"home = /usr/bin\nversion = 3.11.2\ncommand = /usr/bin/python3 -m venv {root}/venv\n"
+    )
+    (root / "personal.txt").write_text("preserve")
+    with pytest.raises(ValueError, match="unidentified files"):
+        lifecycle.cleanup(config, pwd.getpwuid(os.getuid()).pw_name, fstab_path=fstab)
+    assert (root / "personal.txt").read_text() == "preserve"
+    assert not commands
+
+
 def test_reinitialize_preserves_package_ownership_for_reinstall(
     cleanup_fixture, tmp_path
 ):

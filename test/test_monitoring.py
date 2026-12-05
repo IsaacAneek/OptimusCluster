@@ -11,6 +11,7 @@ from optimus.cluster import OptimusConfig, WorkerNodeConfig
 from optimus.controller.probing import ProbeManager
 from optimus.monitoring import node_logs
 from optimus.provisioning.output import NodeOutput
+from optimus.provisioning.output import failure_message
 
 
 def test_output_redacts_secrets_split_across_writes_and_flushes():
@@ -27,6 +28,19 @@ def test_output_redacts_secrets_split_across_writes_and_flushes():
     assert "login-password" not in text and "cluster-secret" not in text
     assert text.count("[redacted]") == 2
     assert "ERROR: no wheel available" in text
+
+
+def test_command_failure_banner_keeps_actual_error_without_repeating_command():
+    error = RuntimeError("full sudo command with a large echoed script")
+    error.result = SimpleNamespace(
+        exited=1,
+        stderr="Traceback:\nValueError: legacy partial install rejected\n",
+        stdout="full package output",
+    )
+    message = failure_message("uninstall", error)
+    assert "ValueError: legacy partial install rejected" in message
+    assert "command exited 1" in message
+    assert "full sudo command" not in message and "full package output" not in message
 
 
 def test_node_logs_lists_training_sources_and_rejects_path_escape(tmp_path):
@@ -112,3 +126,65 @@ def test_storage_fallback_retains_exports_when_api_is_offline(monkeypatch):
     assert worker["exports_source"] == "showmount"
     assert "offline" in worker["error"]
     assert ["nfsstat", "--mounts"] in calls
+
+
+def test_healthy_nfs_client_empty_exports_does_not_trigger_showmount(monkeypatch):
+    from optimus.dashboard import observability, nfs
+
+    config = OptimusConfig()
+    config.controller.hostname = "controller.local"
+    config.dataset.nfs_server = "controller.local"
+    config.workers = [WorkerNodeConfig(hostname="pi03.local")]
+    api = Mock()
+    api.request.return_value = (200, dict(mounts=[], exports=[], errors=[]))
+    cluster = SimpleNamespace(
+        config=config, client_manager=Mock(get_client=Mock(return_value=api))
+    )
+    monkeypatch.setattr(
+        observability,
+        "storage_inventory",
+        lambda: dict(
+            mounts=[], exports=[dict(path="/datasets", clients="LAN")], errors=[]
+        ),
+    )
+    fallback = Mock()
+    monkeypatch.setattr(nfs, "exports", fallback)
+    monkeypatch.setattr(nfs, "command", lambda args: ("", None))
+    results = asyncio.run(observability.collect_storage(cluster))
+    fallback.assert_not_called()
+    worker = next(n for n in results if n["hostname"] == "pi03.local")
+    assert worker["exports"] == []
+    assert worker["errors"] == []
+
+
+def test_worker_with_broken_export_inventory_still_uses_fallback(monkeypatch):
+    from optimus.dashboard import observability, nfs
+
+    config = OptimusConfig()
+    config.controller.hostname = config.dataset.nfs_server = "controller.local"
+    config.workers = [WorkerNodeConfig(hostname="pi03.local")]
+    api = Mock()
+    api.request.return_value = (
+        200,
+        dict(mounts=[], exports=[], errors=["Cannot read active exports"]),
+    )
+    cluster = SimpleNamespace(
+        config=config, client_manager=Mock(get_client=Mock(return_value=api))
+    )
+    monkeypatch.setattr(
+        observability,
+        "storage_inventory",
+        lambda: dict(mounts=[], exports=[dict(path="/datasets")], errors=[]),
+    )
+    fallback = Mock(
+        return_value=dict(
+            exports=[dict(path="/share")],
+            exports_source="showmount",
+            fallback_error=None,
+        )
+    )
+    monkeypatch.setattr(nfs, "exports", fallback)
+    monkeypatch.setattr(nfs, "command", lambda args: ("", None))
+    results = asyncio.run(observability.collect_storage(cluster))
+    fallback.assert_called_once_with("pi03.local")
+    assert results[1]["exports"] == [dict(path="/share")]

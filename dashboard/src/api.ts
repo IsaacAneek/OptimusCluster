@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 export async function api<T>(
   path: string,
   options: RequestInit = {},
@@ -15,28 +22,37 @@ export async function api<T>(
     } catch {
       /* retain HTTP status */
     }
-    throw new Error(
+    throw new HttpError(
+      response.status,
       typeof message === "string" ? message : JSON.stringify(message),
     );
   }
   return response.json() as Promise<T>;
 }
-export function usePoll<T>(path: string, interval = 5000) {
+export function usePoll<T>(
+  path: string,
+  interval = 5000,
+  options: { stopOnNotFound?: boolean } = {},
+) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [updated, setUpdated] = useState<Date>();
   const [revision, setRevision] = useState(0);
   const busy = useRef(false);
+  const stopOnNotFound = options.stopOnNotFound ?? false;
   useEffect(() => {
     let active = true;
+    let terminal = false;
     const controller = new AbortController();
     busy.current = false;
     setData(undefined);
     setError("");
     setLoading(true);
+    setNotFound(false);
     async function refresh() {
-      if (busy.current || document.hidden) return;
+      if (terminal || busy.current || document.hidden) return;
       busy.current = true;
       try {
         const result = await api<T>(path, { signal: controller.signal });
@@ -46,7 +62,12 @@ export function usePoll<T>(path: string, interval = 5000) {
           setUpdated(new Date());
         }
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : String(e));
+        if (active) {
+          setError(e instanceof Error ? e.message : String(e));
+          const missing = e instanceof HttpError && e.status === 404;
+          setNotFound(missing);
+          terminal = missing && stopOnNotFound;
+        }
       } finally {
         if (active) {
           setLoading(false);
@@ -63,9 +84,9 @@ export function usePoll<T>(path: string, interval = 5000) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [path, interval, revision]);
+  }, [path, interval, revision, stopOnNotFound]);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
-  return { data, error, loading, updated, refresh };
+  return { data, error, loading, updated, refresh, notFound };
 }
 export const bytes = (n = 0) =>
   n >= 1073741824

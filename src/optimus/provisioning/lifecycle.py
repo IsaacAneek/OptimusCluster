@@ -139,6 +139,40 @@ def inside(path, root):
     return path == root or root in path.parents
 
 
+def legacy_partial_install(root, has_optimus_unit=False):
+    """Recognize pre-manifest venvs without treating arbitrary files as owned."""
+    allowed = {
+        "venv",
+        "repo",
+        "code",
+        "datasets",
+        "checkpoints",
+        "cache",
+        "logs",
+        "runs",
+        "dataset-cache",
+        MANIFEST,
+    }
+    if any(p.name not in allowed for p in root.iterdir()):
+        return False
+    venv = root / "venv"
+    cfg = venv / "pyvenv.cfg"
+    if venv.is_symlink() or cfg.is_symlink() or not cfg.is_file():
+        return False
+    metadata = dict(
+        line.split("=", 1) for line in cfg.read_text().splitlines() if "=" in line
+    )
+    metadata = {key.strip(): value.strip() for key, value in metadata.items()}
+    if not metadata.get("home") or not metadata.get("version"):
+        return False
+    command = shlex.split(metadata.get("command", ""))
+    # Python 3.11+ records the exact creation command and destination. Older
+    # venvs additionally require an existing, recognized Optimus service.
+    return ("-m" in command and "venv" in command and str(venv) in command) or (
+        not command and has_optimus_unit
+    )
+
+
 def remove_owned_packages(owned):
     packages = sorted(set(owned) & set(APT_PACKAGES) & installed_packages())
     if not packages:
@@ -201,7 +235,14 @@ def cleanup(config, user, remove_packages=True, fstab_path="/etc/fstab", previou
         text = unit.read_text()
         if "optimus" not in text.lower():
             raise ValueError(f"Refusing an unrelated unit: {unit}")
-        has_optimus_unit = True
+        has_optimus_unit = has_optimus_unit or any(
+            marker in text
+            for marker in (
+                "optimus.worker.optimusd",
+                "optimus/worker/optimusd.py",
+                "/bin/optimusd",
+            )
+        )
         working = None
         for line in text.splitlines():
             if line.startswith("WorkingDirectory="):
@@ -241,9 +282,17 @@ def cleanup(config, user, remove_packages=True, fstab_path="/etc/fstab", previou
     if has_optimus_unit and (user_cache / "cache.db").is_file():
         roots.add(safe_root(str(user_cache), deployment=True))
     if root.exists() and any(root.iterdir()) and not claimed:
-        if not list(root.glob("venv/lib/python*/site-packages/optimus")):
+        if list(root.glob("venv/lib/python*/site-packages/optimus")):
+            claimed = True
+        elif legacy_partial_install(root, has_optimus_unit):
+            print(
+                f"Recognized a legacy partial Optimus installation at {root}; cleanup is covered by the approved maintenance plan.",
+                flush=True,
+            )
+            claimed = True
+        else:
             raise ValueError(
-                f"{root} is nonempty but has no Optimus ownership record or service. Refusing deletion."
+                f"{root} is nonempty but has no Optimus ownership record, service, installed package, or recognizable legacy venv. Contents: {', '.join(sorted(p.name for p in root.iterdir()))}. Refusing deletion of unidentified files."
             )
     fstab = Path(fstab_path)
     original = fstab.read_text()

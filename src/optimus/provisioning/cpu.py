@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+PYPI_INDEX = "https://pypi.org/simple"
 
 
 def base_version(value):
@@ -41,6 +42,29 @@ def install_cpu(torch_version, vision_version):
         f"torch=={base_version(torch_version)}",
         f"torchvision=={base_version(vision_version)}",
     ]
+    # Debian's venv seed can contain an old pip that rejects otherwise valid
+    # hyphen/underscore names in modern wheel metadata (typing_extensions).
+    # Bootstrap only pip from PyPI; framework wheels still use CPU_INDEX alone.
+    print("Upgrading virtualenv pip before resolving CPU wheels", flush=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--progress-bar",
+            "off",
+            "--index-url",
+            PYPI_INDEX,
+            "--only-binary=:all:",
+            "--no-cache-dir",
+            "--upgrade",
+            "pip>=24.3",
+        ],
+        env=env,
+        check=True,
+    )
     print(f"Installing CPU-only PyTorch wheels from {CPU_INDEX}", flush=True)
     # Inherit stdout/stderr so Fabric's node console receives the entire output.
     subprocess.run(command, env=env, check=True)

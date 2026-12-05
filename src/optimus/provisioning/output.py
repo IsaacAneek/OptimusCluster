@@ -9,6 +9,16 @@ def redact(text, secrets):
     return text
 
 
+def failure_message(step, exc):
+    result = getattr(exc, "result", None)
+    if result is None:
+        return f"{step}: {type(exc).__name__}: {exc}"
+    detail = str(getattr(result, "stderr", "") or getattr(result, "stdout", ""))
+    lines = [line for line in detail.splitlines() if line.strip()]
+    tail = "\n".join(lines[-8:])
+    return f'{step}: command exited {getattr(result, "exited", "unknown")}\n{tail}'.rstrip()
+
+
 class NodeOutput:
     def __init__(self, append, secrets):
         self.append = append

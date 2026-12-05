@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { CheckpointsView, JobsView } from "./views";
+import { CheckpointsView, JobsView, NodesView } from "./views";
 import { usePoll } from "./api";
 
 beforeEach(() => {
@@ -49,6 +49,17 @@ const checkpoint = {
   ],
 };
 describe("cluster views", () => {
+  it("shows probe guidance instead of zero resources for unprobed nodes", async () => {
+    vi.mocked(fetch).mockImplementation((url) => respond(String(url) === "/api/workers" ? [{
+      hostname: "pi03", worker_id: "worker-pi03", status: "UNKNOWN", port: 45870,
+      cpu_percent: 0, ram_total_mb: 0, ram_available_mb: 0,
+      cache_disk_available_gb: 0, temperature_c: null, consecutive_failures: 0,
+    }] : String(url) === "/api/onboarding/candidates" ? {} : []));
+    render(<NodesView />);
+    expect(await screen.findByText(/Awaiting probe data/)).toBeTruthy();
+    expect(screen.queryByText("0 GB")).toBeNull();
+    expect(screen.queryByText("CPU utilization")).toBeNull();
+  });
   it("shows worker-only artifacts and filters by node", async () => {
     vi.mocked(fetch).mockImplementation(() =>
       respond({

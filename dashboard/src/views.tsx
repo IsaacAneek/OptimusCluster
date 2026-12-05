@@ -214,6 +214,9 @@ function NodeCard({ worker: w }: { worker: Worker }) {
         </div>
         <Badge status={w.status} />
       </div>
+      {w.status === "UNKNOWN" ? (
+        <p className="muted inset">Awaiting probe data. Click Probe Nodes to start live monitoring.</p>
+      ) : <>
       <Meter value={w.cpu_percent} label="CPU utilization" />
       <Meter
         value={
@@ -237,6 +240,7 @@ function NodeCard({ worker: w }: { worker: Worker }) {
           <strong>{w.cache_disk_available_gb} GB</strong> free cache disk
         </span>
       </div>
+      </>}
       {w.consecutive_failures > 0 && (
         <p className="inline-warning">
           {w.consecutive_failures} consecutive probe failures

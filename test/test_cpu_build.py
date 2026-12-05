@@ -75,6 +75,17 @@ def test_install_replaces_existing_build_using_cpu_index_only(monkeypatch):
     run = Mock()
     monkeypatch.setattr(cpu.subprocess, "run", run)
     cpu.install_cpu("2.5.0+cu126", "0.20.0+cpu")
+    assert run.call_count == 2
+    bootstrap = run.call_args_list[0]
+    bootstrap_command = bootstrap.args[0]
+    assert bootstrap_command[:3] == [cpu.sys.executable, "-m", "pip"]
+    assert (
+        bootstrap_command[bootstrap_command.index("--index-url") + 1] == cpu.PYPI_INDEX
+    )
+    assert "pip>=24.3" in bootstrap_command and "--upgrade" in bootstrap_command
+    assert bootstrap.kwargs["env"]["PIP_CONFIG_FILE"] == os.devnull
+    assert "PIP_EXTRA_INDEX_URL" not in bootstrap.kwargs["env"]
+    assert "capture_output" not in bootstrap.kwargs
     args, kwargs = run.call_args
     command = args[0]
     assert command[command.index("--index-url") + 1] == cpu.CPU_INDEX
@@ -95,11 +106,24 @@ def test_install_replaces_existing_build_using_cpu_index_only(monkeypatch):
 
 
 def test_missing_cpu_wheel_fails_without_fallback(monkeypatch):
+    run = Mock(side_effect=[None, subprocess.CalledProcessError(1, ["pip"])])
+    monkeypatch.setattr(cpu.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        cpu.install_cpu("2.5.0", "0.20.0")
+    assert run.call_count == 2
+    assert (
+        run.call_args.args[0][run.call_args.args[0].index("--index-url") + 1]
+        == cpu.CPU_INDEX
+    )
+
+
+def test_pip_upgrade_failure_stops_before_installing_torch(monkeypatch):
     run = Mock(side_effect=subprocess.CalledProcessError(1, ["pip"]))
     monkeypatch.setattr(cpu.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
         cpu.install_cpu("2.5.0", "0.20.0")
     assert run.call_count == 1
+    assert not any(value.startswith("torch==") for value in run.call_args.args[0])
 
 
 def test_daemon_rejects_gpu_build_before_binding(monkeypatch):

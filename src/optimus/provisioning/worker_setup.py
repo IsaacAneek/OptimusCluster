@@ -5,6 +5,32 @@ from dataclasses import asdict
 from optimus.cluster import OptimusConfig
 from optimus.configuration import worker_settings
 
+STORAGE_ACCESS_CHECK = """import os, sys, tempfile
+p, mode = sys.argv[1:]
+info = os.stat(p)
+identity = (f'uid={os.getuid()} gid={os.getgid()} groups={os.getgroups()}; '
+            f'directory owner={info.st_uid}:{info.st_gid} mode={info.st_mode & 0o7777:o}')
+print(f'NFS access check ({mode}): {p}; {identity}', flush=True)
+try:
+    with os.scandir(p) as entries:
+        list(entries)
+    sample = next((os.path.join(base, n) for base, dirs, names in os.walk(p) for n in names), None)
+    if sample:
+        with open(sample, 'rb') as stream:
+            stream.read(1)
+    if mode == 'rw':
+        with tempfile.NamedTemporaryFile(dir=p, prefix='.optimus-check-') as stream:
+            stream.write(b'optimus-check')
+            stream.flush()
+            os.fsync(stream.fileno())
+except PermissionError as exc:
+    raise SystemExit(f'NFS {mode} access denied at {exc.filename or p}: {identity}. '
+                     'On the NFS server, grant this worker user UID or shared GID access '
+                     'to the export (including checkpoint write permission); '
+                     'check export options and ACLs. Changing the local mount directory '
+                     'does not fix server-side permissions.')
+"""
+
 
 def configure_storage(config, user, fstab_path="/etc/fstab"):
     model = OptimusConfig.from_dict(config) if isinstance(config, dict) else config
@@ -98,9 +124,6 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
         if kind not in ("nfs", "nfs4"):
             raise SystemExit(f"{target} is not an NFS mount")
         # Verify under the same user that will run optimusd, including NFS UID mapping.
-        script = 'import os,sys; p=sys.argv[1]; list(os.scandir(p)); sample=next((os.path.join(base,n) for base,dirs,names in os.walk(p) for n in names),None); sample and open(sample,"rb").read(1)'
-        if mode == "rw":
-            script += '; import tempfile; f=tempfile.NamedTemporaryFile(dir=p); f.write(b"optimus-check"); f.flush(); os.fsync(f.fileno()); f.close()'
         subprocess.run(
             [
                 "timeout",
@@ -111,8 +134,9 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
                 "--",
                 sys.executable,
                 "-c",
-                script,
+                STORAGE_ACCESS_CHECK,
                 target,
+                mode,
             ],
             check=True,
         )

@@ -40,11 +40,12 @@ from optimus.configuration import (
 from optimus.controller.communication import WorkerClient
 from optimus.cluster import OptimusConfig
 from optimus.cluster import managed_layout
-from optimus.provisioning.output import NodeOutput, redact
+from optimus.provisioning.output import NodeOutput, redact, failure_message
 
 STEPS = (
     "ssh",
     "preflight",
+    "resources",
     "repository",
     "dependencies",
     "storage",
@@ -162,11 +163,16 @@ assert shutil.which('pgrep'), 'procps (pgrep) is required for active-job checks'
 assert platform.system() == 'Linux' and platform.architecture()[0] == '64bit', '64-bit Linux is required'
 assert os.path.isdir('/run/systemd/system'), 'systemd must be running'
 assert shutil.which('apt-get'), 'Debian/Raspberry Pi OS/Ubuntu with apt is required'
-assert shutil.disk_usage('/').free >= 2*1024**3, 'At least 2 GB free disk is required'
-with open('/proc/meminfo') as stream:
-    memory=dict(line.split(':',1) for line in stream if ':' in line)
-assert int(memory['MemAvailable'].split()[0]) >= 512*1024, 'At least 512 MB available RAM is required'
 print(json.dumps({'hostname': socket.gethostname(), 'architecture': platform.machine(), 'python': platform.python_version()}))
+PY"""
+
+INSTALLER_GUARD = """python3 - <<'PY'
+import subprocess
+result = subprocess.run(['pgrep', '-f', '[o]ptimus[.]provisioning[.]interrupt run'])
+if result.returncode == 0:
+    raise RuntimeError('Another Optimus installer is still running on this node, possibly after a backend restart. Let it finish or interrupt it on the node before retrying.')
+if result.returncode != 1:
+    raise RuntimeError(f'Cannot check existing installer processes: pgrep exited {result.returncode}')
 PY"""
 
 
@@ -705,7 +711,9 @@ class ProvisioningManager:
             if action != "uninstall" and (
                 not server or not re.fullmatch(r"[A-Za-z0-9_.-]+", server)
             ):
-                raise OnboardingError("Generate config.yaml before provisioning; dataset.nfs_server must name the configured storage server.")
+                raise OnboardingError(
+                    "Generate config.yaml before provisioning; dataset.nfs_server must name the configured storage server."
+                )
             with self.lock:
 
                 def prepare(data):
@@ -917,6 +925,7 @@ class ProvisioningManager:
                 )
                 target["identity"] = identity
             execute("sudo", "true", timeout=20)
+            execute("sudo", INSTALLER_GUARD, timeout=10)
             # Never stop/reinstall a daemon with active training, including another controller's job.
             running = execute(
                 "run",
@@ -989,6 +998,16 @@ class ProvisioningManager:
                             error=None,
                         )
                     return
+            # Cleanup can reclaim the very space needed to reinstall. Uninstall
+            # returns above without applying installation-only disk/RAM limits.
+            step = "resources"
+            self._step(operation_id, node.ip, step, "running")
+            execute(
+                "run",
+                f'env PYTHONPATH={shlex.quote(remote + "/src")} python3 -m optimus.provisioning.resources --root {shlex.quote(config["deployment"]["install_root"])}',
+                timeout=20,
+            )
+            self._step(operation_id, node.ip, step, "completed")
             for step in ("repository", "dependencies", "storage", "daemon"):
                 self._step(operation_id, node.ip, step, "running")
                 execute(
@@ -1012,7 +1031,13 @@ class ProvisioningManager:
             )
             execute(
                 "run",
-                shlex.quote(OptimusConfig.from_dict(config).worker_venv)
+                shlex.quote(
+                    str(
+                        Path(OptimusConfig.from_dict(config).worker_venv)
+                        / "bin"
+                        / "python"
+                    )
+                )
                 + " -c "
                 + shlex.quote(script),
                 timeout=120,
@@ -1042,19 +1067,18 @@ class ProvisioningManager:
                 isinstance(exc, InstallationCancelled) or control["cancel"].is_set()
             )
             result = getattr(exc, "result", None)
-            detail = f"{step}: {type(exc).__name__}: {exc}"
-            if result is not None:
-                detail += f"\nExit code: {getattr(result, 'exited', 'unknown')}"
-                detail += (
-                    "\n"
-                    + str(getattr(result, "stderr", ""))
-                    + "\n"
-                    + str(getattr(result, "stdout", ""))
-                )
-            message = redact(detail, sensitive)
+            message = redact(failure_message(step, exc), sensitive)
             if cancelled:
                 message = "[stop] Installation cancelled; no further steps will run on this node."
-            self._append_log(operation_id, node.ip, message + "\n")
+            self._append_log(
+                operation_id,
+                node.ip,
+                (
+                    f"[{step}] Command exited {getattr(result, 'exited', 'unknown')}; full output is above.\n"
+                    if result is not None and not cancelled
+                    else message + "\n"
+                ),
+            )
             if was_active and step in ("dependencies", "repository", "storage"):
                 try:
                     self._append_log(

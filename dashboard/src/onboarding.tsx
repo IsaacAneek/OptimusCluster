@@ -57,6 +57,7 @@ const stages = [
   ["ssh", "SSH"],
   ["preflight", "Preflight"],
   ["uninstall", "Remove installation"],
+  ["resources", "Check resources"],
   ["repository", "Sync repository"],
   ["dependencies", "Dependencies"],
   ["storage", "Storage"],
@@ -470,15 +471,25 @@ export function OperationProgress({
   const poll = usePoll<Operation>(
     `/api/onboarding/operations/${encodeURIComponent(id)}`,
     1000,
+    { stopOnNotFound: true },
   );
   const status = poll.data?.status;
   useEffect(() => {
     if (status && status !== "running") onReady();
   }, [status]);
+  if (poll.notFound)
+    return (
+      <Notice>
+        Previous operation history is no longer available, usually because the
+        backend restarted. Monitoring this operation has stopped. Check the nodes
+        before retrying; remote installation commands may still be running. A new
+        maintenance action requires fresh approval.
+      </Notice>
+    );
   return (
     <Panel
       title="Worker setup progress"
-      description="You can navigate away; setup continues in this controller process. Restarting the controller interrupts it."
+      description="You can navigate away while setup runs. Restarting the backend clears live operation history; remote commands may continue."
       action={
         <button className="button secondary" onClick={onRefreshCluster}>
           Refresh dashboard

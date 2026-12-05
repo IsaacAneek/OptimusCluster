@@ -101,7 +101,18 @@ async def collect_storage(cluster):
     local = await asyncio.to_thread(storage_inventory)
     local.update(hostname=cluster.config.controller.hostname, role='Controller', error=None)
     async def fallback(data, host):
-        if not data.get('exports') or data.get('error') or any('export' in e.lower() for e in data.get('errors', [])):
+        expected_server = (
+            data['role'] != 'Worker'
+            or host == cluster.config.dataset.nfs_server
+        )
+        # A successful empty worker inventory is valid: NFS clients need not
+        # run an export server. Still fall back for unavailable/broken APIs.
+        if (
+            'exports' not in data
+            or (expected_server and not data.get('exports'))
+            or data.get('error')
+            or any('export' in e.lower() for e in data.get('errors', []))
+        ):
             report = await asyncio.to_thread(exports, host)
             data['exports'] = report['exports'] or data.get('exports', [])
             data['exports_source'] = report['exports_source']
