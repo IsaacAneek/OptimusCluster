@@ -176,6 +176,30 @@ class Optimus:
         self.probe_manager.probe_all_resources()
         return self.probe_manager.format_worker_table()
 
+    def warm_cache(
+        self,
+        dataset_id: str,
+        dataset_version: str = "v1",
+        timeout: float = 300.0,
+    ) -> dict:
+        """Warms the local dataset cache on all enabled workers in parallel."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = [w for w in self.config.workers if w.enabled]
+        if not workers:
+            return {}
+
+        def _warm(w):
+            return w.hostname, self.cache_coordinator.warm_cache(
+                w.hostname, w.port, dataset_id, dataset_version, timeout=timeout
+            )
+
+        results = {}
+        with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            for hostname, summary in pool.map(_warm, workers):
+                results[hostname] = summary
+        return results
+
     def close(self) -> None:
         """Closes all network connections and stops probing loops."""
         self.probe_manager.stop_probing_loop()

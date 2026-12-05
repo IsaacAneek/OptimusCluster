@@ -75,14 +75,17 @@ def resolves(hostname):
 
 
 def preferred_address(ip, name=""):
-    """Only use a discovered name if it resolves back to the same node."""
+    """Only use a discovered name if it resolves back to the same node.
+    Prefer mDNS ``.local`` hostnames over bare names so IP changes stay resolvable on LAN."""
     from optimus.discover import resolve_hostname
 
-    names = [name] if name and name != ip else []
-    if name and "." not in name:
-        names.append(name + ".local")
+    names = []
+    if name and name != ip:
+        if "." not in name:
+            names.append(name + ".local")
+        names.append(name)
     discovered = resolve_hostname(ip)
-    if discovered not in names:
+    if discovered and discovered not in names:
         names.append(discovered)
     for candidate in names:
         if candidate and candidate != ip and ip in resolves(candidate):

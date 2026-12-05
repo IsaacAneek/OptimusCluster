@@ -260,6 +260,7 @@ class JobManager:
         """
         selected = sched_result.selected_nodes
         misses = {node.hostname: 0 for node in selected}
+        last_logged = (-1, -1, "")
         while True:
             cancel_path = os.path.join(self.runs_dir, record.job_id, "cancel.json")
             if os.path.isfile(cancel_path):
@@ -334,6 +335,19 @@ class JobManager:
                 latest_ckpt = checkpoint_mgr.get_latest_checkpoint_dir()
                 if latest_ckpt:
                     record.last_checkpoint_path = latest_ckpt
+
+            progress_key = (record.epoch, record.global_step, record.last_checkpoint_path)
+            if progress_key != last_logged and (record.epoch > 0 or record.global_step > 0):
+                ckpt_note = (
+                    f", checkpoint={os.path.basename(record.last_checkpoint_path)}"
+                    if record.last_checkpoint_path
+                    else ""
+                )
+                logger.info(
+                    f"Job '{record.job_id}' progress: epoch {record.epoch}, "
+                    f"step {record.global_step}, loss {record.loss:.4f}{ckpt_note}"
+                )
+                last_logged = progress_key
 
             self._persist(record)
 

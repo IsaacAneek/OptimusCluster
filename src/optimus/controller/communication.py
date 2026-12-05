@@ -205,6 +205,20 @@ class WorkerClient:
             timeout=timeout,
         )
 
+    def warm_cache(
+        self,
+        dataset_id: str,
+        dataset_version: str = "v1",
+        timeout: Optional[float] = 300.0,
+    ) -> CacheSummaryResponse:
+        """POST /v1/cache/warm"""
+        return self._post(
+            rest.CACHE_WARM_PATH,
+            {"dataset_id": dataset_id, "dataset_version": dataset_version},
+            CacheSummaryResponse,
+            timeout=timeout,
+        )
+
     def list_checkpoints(
         self, checkpoint_dir: str = "", job_id: str = "", timeout: Optional[float] = None
     ) -> CheckpointListResponse:

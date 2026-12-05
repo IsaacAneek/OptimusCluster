@@ -1,6 +1,6 @@
 """Worker-local, idempotent NFS and directory setup, invoked by installer.sh."""
 
-import os, pathlib, pwd, re, subprocess, sys, tempfile
+import os, pathlib, pwd, re, socket, subprocess, sys, tempfile
 from dataclasses import asdict
 from optimus.cluster import OptimusConfig
 from optimus.configuration import worker_settings
@@ -95,7 +95,9 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
             raise SystemExit(
                 f"{target} contains local files; refusing to hide them behind an NFS mount. Move or preserve them explicitly first."
             )
-        entries.append(f"{source} {target} nfs {mode},hard,_netdev,nofail 0 0")
+        entries.append(
+            f"{source} {target} nfs {mode},hard,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=120 0 0"
+        )
     text = (
         "\n".join(lines).rstrip()
         + "\n# BEGIN OPTIMUS\n"
@@ -112,12 +114,30 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
             stream.write(text)
         os.chmod(name, 0o644)
         os.replace(name, fstab)
+    resolved_server_ips = set()
+    try:
+        resolved_server_ips = {
+            info[4][0]
+            for info in socket.getaddrinfo(server, None, socket.AF_INET, socket.SOCK_STREAM)
+        }
+    except OSError:
+        pass
+
     for export, target, mode in mounts:
-        (
+        is_mounted = subprocess.run(["mountpoint", "-q", target]).returncode == 0
+        if is_mounted and resolved_server_ips:
+            opts_proc = subprocess.run(
+                ["findmnt", "-rn", "-M", target, "-o", "OPTIONS"],
+                text=True,
+                capture_output=True,
+            )
+            match = re.search(r"(?:^|,)addr=([^,\s]+)", opts_proc.stdout or "")
+            if match and match.group(1) not in resolved_server_ips:
+                # Kernel NFS client is pinned to an old IP after server DHCP/interface switch.
+                subprocess.run(["umount", "-lf", target], check=False)
+                is_mounted = False
+        if not is_mounted:
             subprocess.run(["timeout", "45", "mount", target], check=True)
-            if subprocess.run(["mountpoint", "-q", target]).returncode
-            else None
-        )
         kind = subprocess.check_output(
             ["findmnt", "-rn", "-M", target, "-o", "FSTYPE"], text=True
         ).strip()

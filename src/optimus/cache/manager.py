@@ -165,6 +165,54 @@ class CacheManager:
             finally:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
+    def sync_dataset(
+        self,
+        dataset_id: str,
+        dataset_version: str,
+        origin_dir: str,
+    ) -> str:
+        """
+        Hydrates all files for a dataset version from ``origin_dir`` (e.g. NFS mount)
+        into the local cache with SHA-256 verification and SQLite registration.
+        Returns the local cached directory root for ``dataset_id``/``dataset_version``.
+        """
+        origin_dir = os.path.abspath(origin_dir)
+        if not os.path.isdir(origin_dir):
+            raise FileNotFoundError(f"Origin dataset directory not found: {origin_dir}")
+
+        manifest_path = os.path.join(origin_dir, "manifest.json")
+        entries: list[tuple[str, Optional[str], Optional[int]]] = []
+        if os.path.isfile(manifest_path):
+            import json
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for item in data.get("files") or []:
+                rel = item.get("path")
+                if rel:
+                    entries.append((rel, item.get("sha256"), item.get("size")))
+
+        if not entries:
+            for root, _, filenames in os.walk(origin_dir):
+                for fname in sorted(filenames):
+                    if fname == "manifest.json" or fname.startswith("."):
+                        continue
+                    rel = os.path.relpath(os.path.join(root, fname), origin_dir)
+                    entries.append((rel, None, None))
+
+        for rel_path, expected_sha, expected_size in entries:
+            self.get_or_download(
+                dataset_id=dataset_id,
+                dataset_version=dataset_version,
+                relative_path=rel_path,
+                origin_base_path=origin_dir,
+                expected_sha256=expected_sha,
+                expected_size=expected_size,
+            )
+
+        cached_root = os.path.join(self.files_dir, dataset_id, dataset_version)
+        os.makedirs(cached_root, exist_ok=True)
+        return cached_root
+
     def build_summary_response(
         self, worker_id: str, dataset_id: str, dataset_version: str
     ) -> CacheSummaryResponse:

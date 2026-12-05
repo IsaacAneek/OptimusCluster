@@ -1,6 +1,8 @@
 """Merge controller run artifacts with live rank observations for the MVP console."""
 import asyncio
 import json
+import re
+import socket
 from pathlib import Path
 from optimus.protocol.messages import JobState
 from optimus.worker.diagnostics import safe_component, storage_inventory
@@ -96,6 +98,58 @@ async def collect_jobs(cluster):
     return {'jobs': sorted(jobs.values(), key=lambda j: j.get('start_time') or 0, reverse=True), 'errors': errors}
 
 
+def _current_controller_ips(cluster):
+    """Returns live IPv4 addresses for this controller / configured NFS server."""
+    ips = set()
+    try:
+        from optimus.discover import detect_network
+        net = detect_network(cluster.config.discovery.interface or "")
+        if net.get("address"):
+            ips.add(net["address"])
+    except Exception:
+        pass
+    for host in (cluster.config.dataset.nfs_server, cluster.config.controller.hostname):
+        if not host:
+            continue
+        try:
+            for info in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM):
+                addr = info[4][0]
+                if not addr.startswith("127."):
+                    ips.add(addr)
+        except OSError:
+            pass
+    return ips
+
+
+def _annotate_stale_mounts(node_data, nfs_server, current_ips):
+    """Flags worker NFS mounts whose kernel ``addr=`` no longer matches the server's live IP."""
+    stale = []
+    if not current_ips or node_data.get("role") != "Worker":
+        node_data["stale_mounts"] = stale
+        return
+    expected = sorted(current_ips)[0]
+    for mount in node_data.get("mounts") or []:
+        if mount.get("filesystem") not in ("nfs", "nfs4"):
+            continue
+        source_host = (mount.get("source") or "").split(":", 1)[0]
+        if nfs_server and source_host and source_host != nfs_server:
+            continue
+        match = re.search(r"(?:^|,)addr=([^,\s]+)", mount.get("options") or "")
+        if match and match.group(1) not in current_ips:
+            mounted_ip = match.group(1)
+            mount["stale_addr"] = True
+            mount["mounted_addr"] = mounted_ip
+            mount["expected_addr"] = expected
+            stale.append(mount["target"])
+            msg = (
+                f"Stale NFS mount at {mount['target']}: pinned to {mounted_ip}, "
+                f"but {nfs_server or 'controller'} now resolves to {expected}. Remount required."
+            )
+            if msg not in node_data.setdefault("errors", []):
+                node_data["errors"].append(msg)
+    node_data["stale_mounts"] = stale
+
+
 async def collect_storage(cluster):
     from optimus.dashboard.nfs import exports, command
     local = await asyncio.to_thread(storage_inventory)
@@ -130,6 +184,9 @@ async def collect_storage(cluster):
             data = dict(hostname=worker.hostname, role='Worker', mounts=[], exports=[], errors=[], error=str(exc))
         return await fallback(data, worker.hostname)
     local, workers = await asyncio.gather(fallback(local, 'localhost'), asyncio.gather(*(query(w) for w in cluster.config.workers if w.enabled)))
+    current_ips = await asyncio.to_thread(_current_controller_ips, cluster)
+    for w_data in workers:
+        _annotate_stale_mounts(w_data, cluster.config.dataset.nfs_server, current_ips)
     # nfsstat reports this machine's statistics, never remote export listings.
     stats, stats_error = await asyncio.to_thread(command, ['nfsstat', '--mounts'])
     local['nfs_statistics'] = stats[-65536:]

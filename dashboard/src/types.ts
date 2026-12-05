@@ -63,6 +63,7 @@ export interface Job {
   stale?: boolean;
   stoppable: boolean;
   error_message?: string;
+  last_checkpoint_path?: string;
 }
 export interface Observations {
   jobs: Job[];
@@ -114,18 +115,26 @@ export interface StorageNode {
     target: string;
     filesystem: string;
     options: string;
+    stale_addr?: boolean;
+    mounted_addr?: string;
+    expected_addr?: string;
   }[];
   exports: { path: string; clients: string }[];
   errors: string[];
   error?: string;
   exports_source?: string;
   nfs_statistics?: string;
+  stale_mounts?: string[];
 }
 export interface Dataset {
   dataset_id: string;
   version: string;
   files: number;
   bytes: number;
+  classes?: number;
+  has_manifest?: boolean;
+  manifest_files?: number;
+  manifest_stale?: boolean;
 }
 export interface Cache {
   hostname: string;

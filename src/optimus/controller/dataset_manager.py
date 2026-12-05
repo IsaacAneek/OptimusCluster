@@ -60,12 +60,17 @@ class DatasetManager:
         if not force_rehash and os.path.isfile(manifest_path):
             manifest = DatasetManifest.load(manifest_path)
             if manifest.total_files > 0 or allow_empty:
-                logger.info(f"Using existing manifest for {dataset.dataset_id}:{dataset.version}")
-                dataset.manifest = manifest
-                return manifest
-            logger.warning(
-                f"Existing manifest for {dataset.dataset_id}:{dataset.version} is empty; rehashing..."
-            )
+                if self._manifest_matches_disk(dest_dir, manifest):
+                    logger.info(f"Using existing manifest for {dataset.dataset_id}:{dataset.version}")
+                    dataset.manifest = manifest
+                    return manifest
+                logger.info(
+                    f"Dataset files changed on disk for {dataset.dataset_id}:{dataset.version}; rehashing manifest..."
+                )
+            else:
+                logger.warning(
+                    f"Existing manifest for {dataset.dataset_id}:{dataset.version} is empty; rehashing..."
+                )
 
         # Import source if not already populated
         source = dataset.source
@@ -136,6 +141,22 @@ class DatasetManager:
         )
         dataset.manifest = manifest
         return manifest
+
+    def _manifest_matches_disk(self, dest_dir: str, manifest: DatasetManifest) -> bool:
+        """Fast check that file paths and byte sizes on disk still match manifest.json."""
+        if not os.path.isdir(dest_dir):
+            return manifest.total_files == 0
+        disk_entries: dict[str, int] = {}
+        for root, _, filenames in os.walk(dest_dir):
+            for fname in filenames:
+                if fname == "manifest.json" or fname.startswith("."):
+                    continue
+                full_path = os.path.join(root, fname)
+                if os.path.isfile(full_path):
+                    rel_path = os.path.relpath(full_path, dest_dir)
+                    disk_entries[rel_path] = os.path.getsize(full_path)
+        manifest_entries = {f.path: f.size for f in manifest.files}
+        return disk_entries == manifest_entries
 
     def _extract_archive(self, archive_path: str, target_dir: str) -> None:
         if zipfile.is_zipfile(archive_path):

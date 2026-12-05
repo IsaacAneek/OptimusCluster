@@ -84,19 +84,35 @@ Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
 > [!NOTE]
 > Missing tools fail gracefully. Without `nmap`, discovery stops with an install hint. Without `avahi-utils`, names fall back to `getent`/reverse DNS (possibly bare IPs) with a warning. `deploy/install.sh` installs these on workers for you.
 
-### Controller
+### Controller & NFS mounts
 
-Install as in the quick start, then create and export the shared folders (use your own subnet):
+Install as in the quick start, then create all five canonical controller directories (including `runs`, `logs`, and `cache`, not just the two NFS exports) and export `datasets` and `checkpoints` over NFS (use your own LAN subnet, e.g. `192.168.0.0/24`):
 
 ```bash
+# 1. Create canonical directories owned by your controller user
 sudo mkdir -p /opt/optimus/datasets /opt/optimus/checkpoints /opt/optimus/cache /opt/optimus/logs /opt/optimus/runs
-sudo chown -R $USER:$USER /opt/optimus/datasets /opt/optimus/checkpoints /opt/optimus/cache /opt/optimus/logs /opt/optimus/runs
-echo '/opt/optimus/datasets    <your-subnet>(ro,sync,no_subtree_check,no_root_squash)
-/opt/optimus/checkpoints <your-subnet>(rw,sync,no_subtree_check,no_root_squash)' | sudo tee -a /etc/exports
+sudo chown -R "$USER:$USER" /opt/optimus/datasets /opt/optimus/checkpoints /opt/optimus/cache /opt/optimus/logs /opt/optimus/runs
+
+# 2. Export datasets (read-only) and checkpoints (read-write) via NFS
+sudo tee /etc/exports.d/optimus.exports <<'EOF'
+/opt/optimus/datasets    192.168.0.0/24(ro,sync,no_subtree_check,root_squash)
+/opt/optimus/checkpoints 192.168.0.0/24(rw,sync,no_subtree_check,root_squash)
+EOF
 sudo exportfs -ra && sudo systemctl restart nfs-kernel-server
+
+# 3. Verify exports on the controller
+showmount -e localhost
 ```
 
-NFS access uses worker user IDs and groups, not just matching usernames. The checkpoint export must allow each worker service account to write. If worker IDs differ from the controller's directory owner, grant the appropriate server-side ACL/shared-group permissions, including defaults for newly created checkpoint directories. Storage verification runs as the service user and reports its UID/GID, directory ownership and mode when access is denied; changing an unmounted local directory does not fix permissions on the server.
+NFS access uses worker user IDs and groups, not just matching usernames. The checkpoint export must allow each worker service account to write. If worker IDs differ from the controller's directory owner, grant server-side ACL/shared-group permissions (for example `sudo setfacl -R -m u:1002:rwx -m d:u:1002:rwx /opt/optimus/checkpoints`, where `1002` is the worker `pi` UID). Storage verification runs as the service user and reports its UID/GID, directory ownership and mode when access is denied; changing an unmounted local directory does not fix permissions on the server.
+
+**mDNS hostnames & IP changes:** Optimus configures worker `/etc/fstab` entries using the controller's mDNS `.local` hostname (e.g., `controller.local:/opt/optimus/datasets`) with `x-systemd.automount,x-systemd.idle-timeout=120`. If your controller switches interfaces or DHCP leases (e.g., Ethernet → Wi-Fi), run `optimus doctor` to detect stale NFS `addr=` bindings and `optimus remount` (or click **Remount Stale Shares** in the dashboard **Storage & data** view) to re-resolve the mDNS hostname cleanly.
+
+Verify controller & cluster readiness at any time with:
+
+```bash
+optimus doctor
+```
 
 ### Install workers
 
@@ -167,11 +183,15 @@ API clients, the worker daemon, the NFS setup helper, and the shell installer im
 
 Generating controller configuration **does not remount existing Pi shares or restart running workers**. Re-run worker provisioning when idle to distribute the updated snapshot and apply NFS/systemd changes. Existing mounts from a different source are reported for deliberate reconciliation rather than forcibly replaced.
 
-The CLI remains available for already-installed workers:
+The CLI provides discovery, health checks, cache warming, NFS remounting, and fast code sync:
 
 ```bash
-optimus discover
+optimus discover                       # scan LAN and update config.yaml
 optimus discover --subnet 10.0.0.0/24 --dry-run
+optimus doctor                         # check controller dirs, mDNS/IP drift, and worker NFS mounts
+optimus warm-cache cifar10 --version v1 # prepare manifest and pre-cache dataset on all workers
+optimus remount --user pi              # remount stale NFS shares via mDNS hostname
+optimus sync --user pi                 # fast sync of worker-code/, example/, and optimus + restart optimusd
 ```
 
 `--subnet` is an explicit scan target; `--merge` retains unseen workers; `--output` writes another file; `--no-verify` explicitly trusts open daemon ports. The dashboard generator always verifies worker authentication before enrollment.
@@ -181,39 +201,76 @@ optimus discover --subnet 10.0.0.0/24 --dry-run
 ### Check it works
 
 ```bash
-optimus discover --dry-run
+optimus doctor
 python -c "from optimus import Optimus; print(Optimus(config='config.yaml').probe())"
 ```
 
-You should see every worker `AVAILABLE`.
+You should see all controller directories `OK`, no stale NFS mounts, and every worker `AVAILABLE`.
 
 ---
 
 ## Usage
 
-### Run the bundled CIFAR-10 example
+### End-to-end example run scenario (ResNet-18 on real CIFAR-10)
 
-From the repository root on the controller:
+From the repository root on the controller, with your virtual environment activated:
 
 ```bash
-python example/train_cifar10.py --epochs 3 --workers 2
+# 1. Verify controller directories, NFS exports, mDNS resolution, and workers
+optimus doctor
+
+# 2. Run ResNet-18 across 2 Pis on real CIFAR-10:
+#    - Downloads 1,000 real CIFAR-10 images (100/class) into /opt/optimus/datasets/cifar10/v1
+#    - Generates /opt/optimus/datasets/cifar10/v1/manifest.json (SHA-256 per file)
+#    - Pre-warms every worker's local cache (/opt/optimus/cache/files/cifar10/v1) over NFS
+#    - Launches 2-node PyTorch DDP over Gloo and loads final weights back onto the controller
+python example/train_resnet.py --warm-cache --epochs 3 --workers 2 --batch-size 32
 ```
 
-It downloads a CIFAR-10 sample into `/opt/optimus/datasets/cifar10/v1`, trains a small ConvNet across your Pis and loads the trained weights back. Other examples:
+Typical terminal output:
+
+```text
+CIFAR-10 dataset already prepared in '/opt/optimus/datasets/cifar10/v1' (1000 images).
+
+--- Worker Health and Availability ---
+Worker ID            Hostname           Status       CPU%    RAM (MB)       Disk Avail  Temp(C)  Jobs
+------------------------------------------------------------------------------------------------------
+worker-pi02          pi02.local         AVAILABLE    0.0%    7185/8063      11 GB       51.8     0
+worker-pi03          pi03.local         AVAILABLE    0.0%    7232/8051      10 GB       50.7     0
+--------------------------------------
+
+Pre-warming worker caches for cifar10:v1...
+  pi02.local: 1000 files cached (2,268,270 bytes)
+  pi03.local: 1000 files cached (2,268,270 bytes)
+Starting ResNet-18 distributed training across 2 workers for 3 epochs...
+... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 1, step 16, loss 2.5261, checkpoint=checkpoint-0000
+... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 2, step 32, loss 2.1638, checkpoint=checkpoint-0001
+... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 3, step 48, loss 1.9004, checkpoint=checkpoint-0002
+
+--- Training Job Completed Successfully ---
+Job ID: job-370ebb2c
+Final Epoch: 3
+Final Loss: 1.9004
+Model Artifact: /opt/optimus/runs/job-370ebb2c/final_model.pt
+-------------------------------------------
+Final model weights loaded into controller model instance!
+```
+
+Other bundled examples:
 
 | Script | What it shows |
 |---|---|
-| `example/train_cifar10.py` | CIFAR-10 ConvNet with custom model and dataset factories |
-| `example/train_resnet.py` | ResNet-18 on an image-folder dataset (`example/example_dataset.py` generates one) |
+| `example/train_resnet.py` | ResNet-18 on real CIFAR-10 with `--warm-cache`, NFS export, and worker caching |
+| `example/train_cifar10.py` | 4-layer ConvNet on real CIFAR-10 with custom model and dataset factories |
 | `example/raw_ddp_minimal.py` | Bare PyTorch DDP, for comparison |
 | `example/evaluate_performance.py` | Cache and scaling benchmark |
 
 ### Write your own job
 
-**1. Put your model and dataset code in an importable module** that exists on the controller and every worker (for example `mylab/models.py` in the repo root, which is where `optimusd` runs):
+**1. Put your model and dataset code in an importable module** under `worker-code/` (for example `worker-code/mylab/models.py`), then sync it to every Pi with `optimus sync --code-only` (or **Sync Code** on the dashboard **Nodes** tab):
 
 ```python
-# mylab/models.py
+# worker-code/mylab/models.py
 import torch.nn as nn
 from torchvision.datasets import ImageFolder
 from torchvision import transforms
@@ -222,24 +279,31 @@ def build_model(num_classes=10):
     return nn.Sequential(nn.Flatten(), nn.Linear(3 * 32 * 32, 256),
                          nn.ReLU(), nn.Linear(256, num_classes))
 
-def build_dataset(data_dir):            # data_dir = this worker's copy of the data
+def build_dataset(data_dir):            # data_dir = this worker's local cached copy of the data
     tf = transforms.Compose([transforms.Resize((32, 32)), transforms.ToTensor()])
     return ImageFolder(data_dir, transform=tf)
 ```
 
-**2. Put your data** in `/opt/optimus/datasets/<name>/<version>/`, as one folder per class for `ImageFolder`.
+**2. Put your data** in `/opt/optimus/datasets/<name>/<version>/`, as one folder per class for `ImageFolder`. Optimus hashes all files into `manifest.json` automatically (and rehashes if files change on disk).
 
-**3. Write the script:**
+**3. Write the training script:**
 
 ```python
+import logging
 import torch, torch.nn as nn
 from optimus import Optimus, Dataset, Trainer
 from mylab.models import build_model
+
+logging.basicConfig(level=logging.INFO)
 
 cluster = Optimus(config="config.yaml")
 print(cluster.probe())                               # live worker telemetry
 
 dataset = Dataset(source="/opt/optimus/datasets/mydata/v1", dataset_id="mydata", version="v1")
+
+# Optional: pre-warm every worker's local cache before scheduling for 100% locality
+cluster.dataset_manager.prepare_dataset(dataset)
+cluster.warm_cache("mydata", "v1")
 
 trainer = Trainer(
     cluster=cluster,
@@ -306,6 +370,7 @@ Every worker runs `optimusd`, a passive REST server built on the Python standard
 | `GET` | `/v1/status` | availability, active jobs, uptime |
 | `GET` | `/v1/resources` | CPU, RAM, cache disk, SoC temperature |
 | `GET` | `/v1/cache/summary`, `/v1/cache/inventory` | cache hits/misses and files with SHA-256 |
+| `POST` | `/v1/cache/warm` | hydrate local worker cache from NFS with SHA-256 verification |
 | `GET` | `/v1/checkpoints` | saved checkpoints, disk space, mount status |
 | `POST` | `/v1/jobs` | submit a job (`201` accepted, `409` rejected) |
 | `GET` | `/v1/jobs/{id}` | state, epoch, step, loss, throughput, error |
@@ -357,7 +422,7 @@ score = 0.50 * locality + 0.20 * ram + 0.15 * cpu + 0.10 * disk + 0.05 * thermal
 
 ## Dataset caching
 
-Datasets are immutable, versioned folders on the controller. `Dataset(...)` produces a manifest of every file's path, size and SHA-256. Workers read the data through the NFS mount. A pure-Python cache engine (`cache/manager.py`) is available for staged reads: it takes `fcntl.flock` locks, streams files in 64 KiB chunks, verifies SHA-256 while streaming, and commits atomically into `/opt/optimus/cache`. A SQLite database in WAL mode (`cache/registry.py`) tracks what each node holds, and the scheduler uses that for locality scoring.
+Datasets are immutable, versioned folders on the controller. `DatasetManager.prepare_dataset()` produces a cryptographic `manifest.json` (path, byte size, and SHA-256 per file) and automatically rehashes if files change on disk or a manifest is empty. On each worker, `CacheManager` (`cache/manager.py`) hydrates files from the NFS mount into `/opt/optimus/cache/files/<id>/<version>/` using `fcntl.flock` locks, 64 KiB streaming copies, SHA-256 verification, atomic `os.replace`, and a SQLite WAL registry (`cache.db`). Workers automatically cache and read from local storage during training (`worker_entry.py`), and you can pre-warm all nodes ahead of scheduling via `optimus warm-cache`, `cluster.warm_cache()`, `POST /v1/cache/warm`, or the **Warm Cache** button in the dashboard. The scheduler uses each node's cached byte share for 50%-weighted locality scoring.
 
 ---
 
@@ -371,9 +436,9 @@ Open `http://<controller>:8080`. The dashboard uses **React + TypeScript + Vite*
 
 The MVP includes:
 
-- **Overview and nodes:** live worker health, CPU/RAM/disk/temperature, architecture, Python/PyTorch versions, and compatibility diagnostics.
-- **Training jobs:** live per-rank status, epoch/step/loss/throughput, error tracebacks, bounded log tails, saved configuration, placement, restart counts, and checkpoint loss history.
-- **Storage and data:** active NFS mounts/exports on every configured node, controller dataset versions, and per-worker cache statistics. Exports are read from the active server table when readable. If API export inventory fails or is empty, the controller tries `showmount --exports HOST` (4-second timeout, 15-second cache), including a separately configured storage host. `nfsstat --mounts` provides local mount information; it cannot enumerate remote exports. Missing tools, RPC failures and NFSv4-only server limitations are reported. Install `nfs-common` on the controller to supply these tools.
+- **Overview and nodes:** live worker health, CPU/RAM/disk/temperature, architecture, Python/PyTorch versions, compatibility diagnostics, and fast **Sync Code** deployment.
+- **Training jobs:** live per-rank status, epoch/step/loss/throughput, latest checkpoint path, error tracebacks, bounded log tails, saved configuration, placement, restart counts, and checkpoint loss history.
+- **Storage and data:** active NFS mounts/exports on every configured node, **stale NFS IP drift detection** with a 1-click **Remount Stale Shares** action, controller dataset versions with manifest freshness status, **Warm Cache / Rehash / Delete** actions, and per-worker cache coverage bars. Exports are read from the active server table when readable. If API export inventory fails or is empty, the controller tries `showmount --exports HOST` (4-second timeout, 15-second cache), including a separately configured storage host. `nfsstat --mounts` provides local mount information; it cannot enumerate remote exports. Missing tools, RPC failures and NFSv4-only server limitations are reported. Install `nfs-common` on the controller to supply these tools.
 - **Checkpoints:** a merged controller/worker inventory, including checkpoints visible only on remote nodes; node filters, locations, saved files, and path diagnostics. Matching names indicate visibility, not verified replicas.
 - **Monitoring:** a per-node daemon/training console with 1-second polling, source selection, pause/follow, and saving the current view. Worker `/v1/logs` uses the existing API authentication and limits access to daemon/training log sources. Offline APIs cannot return logs; use installation output or the node’s journal.
 - **Discovery:** LAN inventory and worker scan/configuration refresh. Scheduling decisions appear inside jobs rather than in a standalone tab.
@@ -423,11 +488,10 @@ Advanced experiment comparison, validation metrics, and job submission/resume fo
 > [!WARNING]
 > Optimus is an MVP prototype.
 
-- **Code is not shipped.** Model code must exist under the same module name on the controller and every worker. A model defined in `__main__` is rejected.
-- **Shared storage is required.** Datasets and checkpoints move over NFS.
-- **Same environment everywhere.** Mismatched PyTorch versions are not detected.
+- **Code sync is explicit.** Model code must exist under the same module name on the controller and every worker (`worker-code/` + `optimus sync --code-only` or dashboard **Sync Code**). A model defined in `__main__` is rejected.
+- **Shared storage is required.** Datasets and checkpoints move over NFS (datasets are cached locally on workers once hydrated).
+- **Same PyTorch version everywhere.** Workers must match the controller's PyTorch/torchvision release for Gloo DDP compatibility.
 - **Classification-shaped training.** The loop expects `(inputs, labels)` batches; no LR scheduler or validation pass yet.
-- **Logs stay on the Pis**, and `fit()` blocks without a progress display.
 - **Basic security.** A shared secret over plain HTTP, for a trusted LAN only. Never expose `optimusd` to the internet.
 
 ---

@@ -252,6 +252,8 @@ function NodeCard({ worker: w }: { worker: Worker }) {
 export function NodesView() {
   const nodes = usePoll<Worker[]>("/api/workers", 1000);
   const [selected, setSelected] = useState<string[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{ tone: string; text: string } | null>(null);
   const maintenance = useNodeMaintenance(() => nodes.refresh());
   const names = nodes.data?.map(n => n.hostname) ?? [];
   const targets = selected.filter(name => names.includes(name));
@@ -261,9 +263,46 @@ export function NodesView() {
       ?.filter((n) => n.role === "Worker" && n.torch_version)
       .map((n) => n.torch_version),
   );
+  async function syncCode(hostnames: string[]) {
+    setSyncing(true);
+    setSyncNotice(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        results: { hostname: string; ok: boolean; stderr?: string; synced?: string[] }[];
+      }>("/api/nodes/sync-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostnames: hostnames.length ? hostnames : null }),
+        signal: AbortSignal.timeout(180000),
+      });
+      const failed = res.results.filter((r) => !r.ok);
+      if (failed.length) {
+        setSyncNotice({
+          tone: "error",
+          text: `Code sync failed on ${failed.map((f) => `${f.hostname} (${f.stderr || "error"})`).join("; ")}`,
+        });
+      } else {
+        setSyncNotice({
+          tone: "success",
+          text: `Synced code and restarted optimusd on ${res.results.map((r) => r.hostname).join(", ") || "no workers"}.`,
+        });
+      }
+      nodes.refresh();
+      storage.refresh();
+    } catch (e) {
+      setSyncNotice({
+        tone: "error",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setSyncing(false);
+    }
+  }
   return (
     <>
       <LoadState {...nodes} retry={nodes.refresh} />
+      {syncNotice && <Notice tone={syncNotice.tone}>{syncNotice.text}</Notice>}
       {versions.size > 1 && (
         <Notice tone="error">
           PyTorch versions differ across workers. Align versions before
@@ -274,8 +313,9 @@ export function NodesView() {
         title="Training nodes"
         description="CPU, memory, temperature, and worker availability"
         action={<div className="node-actions">
-          <button className="button secondary" disabled={maintenance.busy || !names.length} onClick={() => maintenance.open("reinitialize", targets)}>{targets.length ? `Re-initialize Selected Nodes (${targets.length})` : "Re-initialize All Nodes"}</button>
-          <button className="button danger" disabled={maintenance.busy || !names.length} onClick={() => maintenance.open("uninstall", targets)}>{targets.length ? `Uninstall Selected Nodes (${targets.length})` : "Uninstall All Nodes"}</button>
+          <button className="button primary" disabled={syncing || maintenance.busy || !names.length} onClick={() => syncCode(targets)}>{syncing ? "Syncing code…" : targets.length ? `Sync Code (${targets.length})` : "Sync Code to All"}</button>
+          <button className="button secondary" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("reinitialize", targets)}>{targets.length ? `Re-initialize Selected Nodes (${targets.length})` : "Re-initialize All Nodes"}</button>
+          <button className="button danger" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("uninstall", targets)}>{targets.length ? `Uninstall Selected Nodes (${targets.length})` : "Uninstall All Nodes"}</button>
         </div>}
       >
         {nodes.data?.length ? (
@@ -602,6 +642,11 @@ function JobDetail({ job: j, refresh }: { job: Job; refresh: () => void }) {
       ) : (
         <p>No saved placement available.</p>
       )}
+      {j.last_checkpoint_path && (
+        <p className="muted">
+          Latest checkpoint: <code>{j.last_checkpoint_path}</code>
+        </p>
+      )}
       <CheckpointLoss jobId={j.job_id} />
       <h3>Worker logs</h3>
       {selectedRank ? (
@@ -674,6 +719,8 @@ export function StorageView() {
   const storage = usePoll<StorageNode[]>("/api/storage", 10000);
   const datasets = usePoll<Dataset[]>("/api/datasets", 15000);
   const [dataset, setDataset] = useState("");
+  const [busyAction, setBusyAction] = useState("");
+  const [actionNotice, setActionNotice] = useState<{ tone: string; text: string } | null>(null);
   const cache = usePoll<Cache[]>(
     "/api/cache" +
       (dataset
@@ -681,8 +728,151 @@ export function StorageView() {
         : ""),
     10000,
   );
+  const staleNodes =
+    storage.data?.filter((n) => (n.stale_mounts?.length ?? 0) > 0) ?? [];
+  const selectedDataset = datasets.data?.find(
+    (d) => `${d.dataset_id}/${d.version}` === dataset,
+  );
+
+  async function remountStale(hostnames: string[]) {
+    setBusyAction("remount");
+    setActionNotice(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        results: { hostname: string; ok: boolean; stderr?: string }[];
+      }>("/api/storage/remount", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostnames }),
+        signal: AbortSignal.timeout(90000),
+      });
+      const failed = res.results.filter((r) => !r.ok);
+      setActionNotice(
+        failed.length
+          ? {
+              tone: "error",
+              text: `Remount failed on ${failed.map((f) => `${f.hostname}: ${f.stderr || "error"}`).join("; ")}`,
+            }
+          : {
+              tone: "success",
+              text: `Remounted NFS shares on ${res.results.map((r) => r.hostname).join(", ")}.`,
+            },
+      );
+      storage.refresh();
+    } catch (e) {
+      setActionNotice({
+        tone: "error",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function warmDataset(datasetId: string, version: string) {
+    setBusyAction(`warm:${datasetId}/${version}`);
+    setActionNotice(null);
+    try {
+      const res = await api<{
+        total_files: number;
+        total_bytes: number;
+        workers: { hostname: string; ok: boolean; cached_files?: number; error?: string }[];
+      }>(
+        `/api/datasets/${encodeURIComponent(datasetId)}/${encodeURIComponent(version)}/warm`,
+        { method: "POST", signal: AbortSignal.timeout(300000) },
+      );
+      const summary = res.workers
+        .map((w) =>
+          w.ok
+            ? `${w.hostname}: ${w.cached_files}/${res.total_files} files`
+            : `${w.hostname}: error (${w.error})`,
+        )
+        .join(" · ");
+      const anyFailed = res.workers.some((w) => !w.ok);
+      setActionNotice({
+        tone: anyFailed ? "error" : "success",
+        text: `Cache warm for ${datasetId}/${version}: ${summary || "no enabled workers"}`,
+      });
+      setDataset(`${datasetId}/${version}`);
+      datasets.refresh();
+      cache.refresh();
+    } catch (e) {
+      setActionNotice({
+        tone: "error",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function rehashDataset(datasetId: string, version: string) {
+    setBusyAction(`rehash:${datasetId}/${version}`);
+    setActionNotice(null);
+    try {
+      const res = await api<{ total_files: number; total_bytes: number }>(
+        `/api/datasets/${encodeURIComponent(datasetId)}/${encodeURIComponent(version)}/manifest`,
+        { method: "POST" },
+      );
+      setActionNotice({
+        tone: "success",
+        text: `Rebuilt manifest for ${datasetId}/${version} (${res.total_files} files, ${bytes(res.total_bytes)}).`,
+      });
+      datasets.refresh();
+    } catch (e) {
+      setActionNotice({
+        tone: "error",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function deleteDataset(datasetId: string, version: string) {
+    if (!window.confirm(`Delete dataset ${datasetId}/${version} from controller storage?`)) {
+      return;
+    }
+    setBusyAction(`delete:${datasetId}/${version}`);
+    setActionNotice(null);
+    try {
+      await api(
+        `/api/datasets/${encodeURIComponent(datasetId)}/${encodeURIComponent(version)}`,
+        { method: "DELETE" },
+      );
+      setActionNotice({
+        tone: "success",
+        text: `Deleted dataset ${datasetId}/${version}.`,
+      });
+      if (dataset === `${datasetId}/${version}`) setDataset("");
+      datasets.refresh();
+    } catch (e) {
+      setActionNotice({
+        tone: "error",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusyAction("");
+    }
+  }
+
   return (
     <>
+      {actionNotice && <Notice tone={actionNotice.tone}>{actionNotice.text}</Notice>}
+      {staleNodes.length > 0 && (
+        <Notice tone="error">
+          <strong>Stale NFS mounts detected</strong> on{" "}
+          {staleNodes.map((n) => n.hostname).join(", ")} (pinned to an old controller IP).{" "}
+          <button
+            className="button secondary"
+            disabled={busyAction !== ""}
+            onClick={() => remountStale(staleNodes.map((n) => n.hostname))}
+          >
+            {busyAction === "remount" ? "Remounting…" : "Remount Stale Shares"}
+          </button>
+        </Notice>
+      )}
       <Panel
         title="Shared storage"
         description="Active NFS mounts and exports reported by each node"
@@ -711,6 +901,7 @@ export function StorageView() {
                     <tr key={m.target}>
                       <td>
                         <span className="tag">Mount</span>
+                        {m.stale_addr && <Badge status="ERROR" />}
                       </td>
                       <td>
                         <code>{m.source}</code>
@@ -718,7 +909,14 @@ export function StorageView() {
                       <td>
                         <code>{m.target}</code>
                       </td>
-                      <td className="wrap">{m.options}</td>
+                      <td className="wrap">
+                        {m.stale_addr && (
+                          <div className="inline-warning">
+                            Pinned IP {m.mounted_addr} ≠ current {m.expected_addr}
+                          </div>
+                        )}
+                        {m.options}
+                      </td>
                     </tr>
                   ))}
                   {n.exports.map((e, i) => (
@@ -754,19 +952,59 @@ export function StorageView() {
         >
           <LoadState {...datasets} retry={datasets.refresh} />
           {datasets.data?.length ? (
-            <Table headers={["Dataset", "Version", "Files", "Size"]}>
-              {datasets.data.map((d) => (
-                <tr key={`${d.dataset_id}/${d.version}`}>
-                  <td>
-                    <strong>{d.dataset_id}</strong>
-                  </td>
-                  <td>
-                    <code>{d.version}</code>
-                  </td>
-                  <td>{number(d.files, 0)}</td>
-                  <td>{bytes(d.bytes)}</td>
-                </tr>
-              ))}
+            <Table headers={["Dataset", "Version", "Files", "Size", "Manifest", "Actions"]}>
+              {datasets.data.map((d) => {
+                const key = `${d.dataset_id}/${d.version}`;
+                return (
+                  <tr key={key}>
+                    <td>
+                      <strong>{d.dataset_id}</strong>
+                      {d.classes != null && d.classes > 0 && (
+                        <div className="muted">{d.classes} classes</div>
+                      )}
+                    </td>
+                    <td>
+                      <code>{d.version}</code>
+                    </td>
+                    <td>{number(d.files, 0)}</td>
+                    <td>{bytes(d.bytes)}</td>
+                    <td>
+                      {d.has_manifest && !d.manifest_stale ? (
+                        <Badge status="AVAILABLE" />
+                      ) : d.has_manifest ? (
+                        <span className="inline-warning">Stale</span>
+                      ) : (
+                        <span className="muted">Missing</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="node-actions">
+                        <button
+                          className="button primary"
+                          disabled={busyAction !== "" || d.files === 0}
+                          onClick={() => warmDataset(d.dataset_id, d.version)}
+                        >
+                          {busyAction === `warm:${key}` ? "Warming…" : "Warm Cache"}
+                        </button>
+                        <button
+                          className="button secondary"
+                          disabled={busyAction !== "" || d.files === 0}
+                          onClick={() => rehashDataset(d.dataset_id, d.version)}
+                        >
+                          {busyAction === `rehash:${key}` ? "Rehashing…" : "Rehash"}
+                        </button>
+                        <button
+                          className="button danger"
+                          disabled={busyAction !== ""}
+                          onClick={() => deleteDataset(d.dataset_id, d.version)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
           ) : (
             !datasets.loading && (
@@ -779,7 +1017,7 @@ export function StorageView() {
         </Panel>
         <Panel
           title="Worker cache"
-          description="Registered local files, separate from NFS mounts"
+          description="Local SD/NVMe dataset cache hydrated from NFS with SHA-256 verification"
           action={
             <select
               aria-label="Cache dataset"
@@ -800,25 +1038,38 @@ export function StorageView() {
         >
           <LoadState {...cache} retry={cache.refresh} />
           {cache.data?.length ? (
-            <Table headers={["Worker", "Cached", "Files", "Hits / misses"]}>
-              {cache.data.map((c) => (
-                <tr key={c.hostname}>
-                  <td>{c.hostname}</td>
-                  {c.error ? (
-                    <td colSpan={3} className="wrap inline-warning">
-                      {c.error}
-                    </td>
-                  ) : (
-                    <>
-                      <td>{bytes(c.cached_bytes)}</td>
-                      <td>{c.cached_files}</td>
-                      <td>
-                        {c.cache_hits} / {c.cache_misses}
+            <Table headers={["Worker", "Cached", "Files", "Coverage", "Hits / misses"]}>
+              {cache.data.map((c) => {
+                const pct =
+                  selectedDataset && selectedDataset.bytes > 0
+                    ? Math.min(100, (c.cached_bytes / selectedDataset.bytes) * 100)
+                    : null;
+                return (
+                  <tr key={c.hostname}>
+                    <td>{c.hostname}</td>
+                    {c.error ? (
+                      <td colSpan={4} className="wrap inline-warning">
+                        {c.error}
                       </td>
-                    </>
-                  )}
-                </tr>
-              ))}
+                    ) : (
+                      <>
+                        <td>{bytes(c.cached_bytes)}</td>
+                        <td>{c.cached_files}</td>
+                        <td>
+                          {pct != null ? (
+                            <Meter value={pct} label={`${c.hostname} cache`} />
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
+                          {c.cache_hits} / {c.cache_misses}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })}
             </Table>
           ) : (
             !cache.loading && (
@@ -828,8 +1079,7 @@ export function StorageView() {
             )
           )}
           <p className="muted inset">
-            Direct NFS training bypasses the Python cache; zero cached files can
-            be normal.
+            Workers automatically hydrate their local cache from NFS during training, or click Warm Cache to pre-stage a dataset ahead of scheduling.
           </p>
         </Panel>
       </div>

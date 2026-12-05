@@ -36,7 +36,7 @@ from optimus.protocol.messages import (
     WorkerState,
 )
 from optimus.protocol.rest import CURRENT_PROTOCOL_VERSION, DEFAULT_MAX_MESSAGE_SIZE
-from optimus.worker.diagnostics import storage_inventory, log_tail
+from optimus.worker.diagnostics import safe_component, storage_inventory, log_tail
 from optimus.worker.executor import TrainingExecutor
 from optimus.worker.resource_info import ResourceCollector
 
@@ -264,7 +264,11 @@ class WorkerServer:
         self.logs_dir = logs_dir or DEFAULT_PATHS["logging"]["directory"]
         self.resource_collector = ResourceCollector(cache_dir=self.cache_dir)
         self.cache_manager = CacheManager(cache_dir=self.cache_dir)
-        self.executor = TrainingExecutor(logs_dir=self.logs_dir, dataset_root=dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"])
+        self.executor = TrainingExecutor(
+            logs_dir=self.logs_dir,
+            dataset_root=dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"],
+            cache_dir=self.cache_dir,
+        )
 
         self.start_time = time.time()
         self.state = WorkerState.AVAILABLE
@@ -295,6 +299,7 @@ class WorkerServer:
         self.register_route("GET", rest.RESOURCES_PATH, self._handle_resources)
         self.register_route("GET", rest.CACHE_SUMMARY_PATH, self._handle_cache_summary)
         self.register_route("GET", rest.CACHE_INVENTORY_PATH, self._handle_cache_inventory)
+        self.register_route("POST", rest.CACHE_WARM_PATH, self._handle_cache_warm)
         self.register_route("GET", rest.CHECKPOINTS_PATH, self._handle_checkpoints)
         self.register_route("POST", rest.JOBS_PATH, self._handle_job_submit)
         self.register_route("GET", rest.JOBS_PATH + "/{job_id}", self._handle_job_status)
@@ -341,6 +346,31 @@ class WorkerServer:
             known_revision=req.q_int("known_revision", 0),
             page_number=req.q_int("page", 1) or 1,
             page_size=req.q_int("page_size", 500) or 500,
+        )
+        return HTTPStatus.OK, resp
+
+    def _handle_cache_warm(self, req: Request):
+        body = rest.decode_json(req.body) if req.body else {}
+        dataset_id = str(body.get("dataset_id") or req.q_str("dataset_id") or "").strip()
+        dataset_version = str(body.get("dataset_version") or req.q_str("dataset_version") or "v1").strip()
+        if not safe_component(dataset_id) or not safe_component(dataset_version):
+            raise ApiError(
+                HTTPStatus.BAD_REQUEST,
+                "BAD_REQUEST",
+                "Valid dataset_id and dataset_version are required",
+            )
+        origin_dir = os.path.join(self.executor.dataset_root, dataset_id, dataset_version)
+        if not os.path.isdir(origin_dir):
+            raise ApiError(
+                HTTPStatus.NOT_FOUND,
+                "NOT_FOUND",
+                f"Dataset '{dataset_id}:{dataset_version}' not found at '{origin_dir}'",
+            )
+        self.cache_manager.sync_dataset(dataset_id, dataset_version, origin_dir)
+        resp = self.cache_manager.build_summary_response(
+            worker_id=self.worker_id,
+            dataset_id=dataset_id,
+            dataset_version=dataset_version,
         )
         return HTTPStatus.OK, resp
 

@@ -150,7 +150,17 @@ def test_shared_dataset_is_visible_without_worker_cache(client, monkeypatch, tmp
     config = SimpleNamespace(dataset=SimpleNamespace(controller_storage=str(tmp_path)))
     monkeypatch.setattr(dashboard, "get_cluster", lambda: SimpleNamespace(config=config))
     assert client.get("/api/datasets").json() == [
-        {"dataset_id": "cifar10", "version": "v1", "files": 1, "bytes": 5}]
+        {
+            "dataset_id": "cifar10",
+            "version": "v1",
+            "files": 1,
+            "bytes": 5,
+            "classes": 1,
+            "has_manifest": False,
+            "manifest_files": 0,
+            "manifest_stale": True,
+        }
+    ]
 
 
 def test_cache_defaults_to_all_datasets_and_accepts_selection(client, monkeypatch):

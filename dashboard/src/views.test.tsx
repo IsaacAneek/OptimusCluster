@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { CheckpointsView, JobsView, NodesView } from "./views";
+import { CheckpointsView, JobsView, NodesView, StorageView } from "./views";
 import { usePoll } from "./api";
 
 beforeEach(() => {
@@ -131,6 +131,63 @@ describe("cluster views", () => {
     render(<JobsView />);
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+  it("shows stale NFS banner and dataset cache-warm controls in StorageView", async () => {
+    vi.mocked(fetch).mockImplementation((url) => {
+      const target = String(url);
+      if (target === "/api/storage") {
+        return respond([
+          {
+            hostname: "pi02.local",
+            role: "Worker",
+            mounts: [
+              {
+                source: "ctrl.local:/opt/optimus/datasets",
+                target: "/opt/optimus/datasets",
+                filesystem: "nfs4",
+                options: "ro,addr=192.168.0.106",
+                stale_addr: true,
+                mounted_addr: "192.168.0.106",
+                expected_addr: "192.168.0.114",
+              },
+            ],
+            exports: [],
+            errors: [],
+            stale_mounts: ["/opt/optimus/datasets"],
+          },
+        ]);
+      }
+      if (target === "/api/datasets") {
+        return respond([
+          {
+            dataset_id: "cifar10",
+            version: "v1",
+            files: 1000,
+            bytes: 2268270,
+            classes: 10,
+            has_manifest: true,
+            manifest_files: 1000,
+            manifest_stale: false,
+          },
+        ]);
+      }
+      if (target.startsWith("/api/cache")) {
+        return respond([
+          {
+            hostname: "pi02.local",
+            cached_files: 1000,
+            cached_bytes: 2268270,
+            cache_hits: 1000,
+            cache_misses: 1000,
+          },
+        ]);
+      }
+      return respond({ ok: true, results: [{ hostname: "pi02.local", ok: true }] });
+    });
+    render(<StorageView />);
+    expect(await screen.findByText(/Stale NFS mounts detected/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remount Stale Shares" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Warm Cache" })).toBeTruthy();
   });
 });
 it("aborts outstanding requests when a polling view unmounts", async () => {

@@ -67,3 +67,21 @@ def test_prepare_dataset_allows_empty_when_opted_in(tmp_path):
     assert manifest.total_files == 0
     assert manifest.total_bytes == 0
     assert os.path.isfile(mgr.get_manifest_path("synthetic", "v1"))
+
+
+def test_prepare_dataset_auto_rehashes_when_files_change_on_disk(tmp_path):
+    storage = tmp_path / "datasets"
+    version_dir = storage / "cifar10" / "v1"
+    (version_dir / "cat").mkdir(parents=True)
+    (version_dir / "cat" / "01.png").write_bytes(b"first")
+
+    mgr = DatasetManager(storage_root=str(storage))
+    dataset = Dataset(source=str(version_dir), dataset_id="cifar10", version="v1")
+    m1 = mgr.prepare_dataset(dataset)
+    assert m1.total_files == 1
+
+    # Add a second image without deleting manifest.json
+    (version_dir / "cat" / "02.png").write_bytes(b"second-image")
+    m2 = mgr.prepare_dataset(dataset)
+    assert m2.total_files == 2
+    assert m2.total_bytes == len(b"first") + len(b"second-image")

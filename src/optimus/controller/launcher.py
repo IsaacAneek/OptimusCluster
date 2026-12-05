@@ -44,13 +44,10 @@ class DDPLauncher:
         if not selected_nodes:
             raise ValueError("No workers selected for DDP launch")
 
-        # By default, Rank 0 serves as the rendezvous master endpoint
+        # By default, Rank 0's hostname (preferring mDNS .local) is passed to workers
+        # so each worker resolves the live IP at rendezvous time via ddp.py.
         rank_0_node = next((n for n in selected_nodes if n.rank == 0), selected_nodes[0])
         rendezvous_addr = master_addr or rank_0_node.hostname
-        try:
-            rendezvous_addr = socket.gethostbyname(rendezvous_addr)
-        except Exception as e:
-            logger.warning(f"Could not resolve rendezvous master_addr '{rendezvous_addr}': {e}")
         world_size = len(selected_nodes)
 
         logger.info(

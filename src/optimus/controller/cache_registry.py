@@ -48,6 +48,21 @@ class ClusterCacheCoordinator:
         client = self.client_manager.get_client(hostname, port)
         return client.get_cache_summary(dataset_id, dataset_version)
 
+    def warm_cache(
+        self,
+        hostname: str,
+        port: int,
+        dataset_id: str,
+        dataset_version: str = "v1",
+        timeout: float = 300.0,
+    ) -> CacheSummaryResponse:
+        """Asks a worker to hydrate its local cache for a dataset from NFS."""
+        client = self.client_manager.get_client(hostname, port)
+        resp = client.warm_cache(dataset_id, dataset_version, timeout=timeout)
+        with self._lock:
+            self._cache_records.pop((hostname, port, dataset_id, dataset_version), None)
+        return resp
+
     def get_inventory(
         self,
         hostname: str,

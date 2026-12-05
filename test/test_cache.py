@@ -175,3 +175,53 @@ def test_live_fuse_cache_miss_and_hit(tmp_path):
     assert warm_path == cached_path
     with open(warm_path, "rb") as f:
         assert f.read() == test_content
+
+
+def test_sync_dataset_and_warm_cache_endpoint(tmp_path):
+    from optimus.controller.dataset_manager import DatasetManager
+    from optimus.dataset import Dataset
+
+    datasets_root = tmp_path / "datasets"
+    origin = datasets_root / "cifar10" / "v1"
+    (origin / "cat").mkdir(parents=True)
+    (origin / "dog").mkdir(parents=True)
+    (origin / "cat" / "01.png").write_bytes(b"cat-image-bytes")
+    (origin / "dog" / "01.png").write_bytes(b"dog-image-bytes")
+
+    manifest = DatasetManager(str(datasets_root)).prepare_dataset(
+        Dataset(source=str(origin), dataset_id="cifar10", version="v1")
+    )
+    assert manifest.total_files == 2
+
+    cache_dir = str(tmp_path / "cache")
+    port = get_free_port()
+    worker = WorkerServer(
+        worker_id="pi-warm-01",
+        hostname="localhost",
+        port=port,
+        cache_dir=cache_dir,
+        dataset_root=str(datasets_root),
+    )
+    worker.start()
+
+    client_mgr = WorkerClientManager(default_timeout=5.0)
+    coord = ClusterCacheCoordinator(client_mgr)
+    try:
+        before = coord.get_summary("localhost", port, "cifar10", "v1")
+        assert before.cached_files_count == 0
+
+        warmed = coord.warm_cache("localhost", port, "cifar10", "v1")
+        assert warmed.cached_files_count == 2
+        assert warmed.total_cached_bytes == manifest.total_bytes
+
+        locality, cached_bytes = coord.compute_locality("localhost", port, manifest)
+        assert locality == 1.0
+        assert cached_bytes == manifest.total_bytes
+
+        # Re-warming is idempotent and registers cache hits
+        warmed_again = coord.warm_cache("localhost", port, "cifar10", "v1")
+        assert warmed_again.cached_files_count == 2
+        assert warmed_again.cache_hits >= 2
+    finally:
+        worker.stop()
+        client_mgr.close_all()

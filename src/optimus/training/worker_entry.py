@@ -181,6 +181,18 @@ def run_training():
             "(see README), or pass allow_synthetic_data=True to train on random data."
         )
 
+    if dataset_dir is not None and training_args.get("use_cache", True):
+        cache_dir = os.environ.get("OPTIMUS_CACHE_DIR", DEFAULT_PATHS["cache"]["directory"])
+        try:
+            from optimus.cache.manager import CacheManager
+
+            cache_mgr = CacheManager(cache_dir=cache_dir)
+            cached_dir = cache_mgr.sync_dataset(dataset_id, dataset_version, dataset_dir)
+            logger.info(f"Using local cached dataset at '{cached_dir}' (origin='{dataset_dir}')")
+            dataset_dir = cached_dir
+        except Exception as e:
+            logger.warning(f"Local dataset cache unavailable ({e}); reading directly from '{dataset_dir}'")
+
     num_classes = training_args.get("num_classes", 10)
     dataset_kwargs = dict(training_args.get("dataset_kwargs") or {})
     if dataset_factory_path == DEFAULT_DATASET_FACTORY:

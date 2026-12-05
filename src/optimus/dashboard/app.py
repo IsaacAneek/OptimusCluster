@@ -67,6 +67,12 @@ class ScheduleRequest(BaseModel):
     job_id: Optional[str] = None
 
 
+class WorkerOpsRequest(BaseModel):
+    hostnames: Optional[List[str]] = None
+    user: str = "pi"
+    code_only: bool = False
+
+
 def get_cluster() -> Optimus:
     global cluster_instance
     with cluster_lock:
@@ -290,7 +296,8 @@ async def scan_lan():
 @app.get("/api/datasets")
 async def get_datasets():
     """List shared dataset versions independently of worker cache contents."""
-    root = get_cluster().config.dataset.controller_storage
+    cluster = get_cluster()
+    root = cluster.config.dataset.controller_storage
 
     def scan():
         datasets = []
@@ -305,6 +312,11 @@ async def get_datasets():
                 if not os.path.isdir(version_root):
                     continue
                 files, size = 0, 0
+                classes = [
+                    d
+                    for d in os.listdir(version_root)
+                    if os.path.isdir(os.path.join(version_root, d)) and not d.startswith(".")
+                ]
                 for folder, _, names in os.walk(version_root):
                     for name in names:
                         if name == "manifest.json" or name.startswith("."):
@@ -313,11 +325,164 @@ async def get_datasets():
                         if os.path.isfile(path):
                             files += 1
                             size += os.path.getsize(path)
-                datasets.append({"dataset_id": dataset_id, "version": version,
-                                 "files": files, "bytes": size})
+                from optimus.controller.dataset_manager import DatasetManager
+                dm = getattr(cluster, "dataset_manager", None) or DatasetManager(root)
+                manifest = None
+                try:
+                    manifest = dm.load_manifest(dataset_id, version)
+                except Exception:
+                    manifest = None
+                has_manifest = manifest is not None
+                manifest_files = manifest.total_files if manifest else 0
+                manifest_stale = (
+                    not has_manifest
+                    or manifest_files != files
+                    or (manifest is not None and not dm._manifest_matches_disk(version_root, manifest))
+                )
+                datasets.append({
+                    "dataset_id": dataset_id,
+                    "version": version,
+                    "files": files,
+                    "bytes": size,
+                    "classes": len(classes),
+                    "has_manifest": has_manifest,
+                    "manifest_files": manifest_files,
+                    "manifest_stale": manifest_stale,
+                })
         return datasets
 
     return await asyncio.get_running_loop().run_in_executor(None, scan)
+
+
+@app.post("/api/datasets/{dataset_id}/{version}/manifest")
+async def rebuild_dataset_manifest(dataset_id: str, version: str, request: Request):
+    from optimus.dashboard.onboarding import same_origin
+    from optimus.dataset import Dataset
+
+    same_origin(request)
+    if not safe_component(dataset_id) or not safe_component(version):
+        raise HTTPException(400, "Invalid dataset_id or version")
+    cluster = get_cluster()
+    src = os.path.join(cluster.config.dataset.controller_storage, dataset_id, version)
+    if not os.path.isdir(src):
+        raise HTTPException(404, f"Dataset '{dataset_id}/{version}' not found")
+    try:
+        manifest = await asyncio.to_thread(
+            cluster.dataset_manager.prepare_dataset,
+            Dataset(source=src, dataset_id=dataset_id, version=version),
+            True,
+        )
+        return {
+            "dataset_id": dataset_id,
+            "version": version,
+            "total_files": manifest.total_files,
+            "total_bytes": manifest.total_bytes,
+        }
+    except FileNotFoundError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/datasets/{dataset_id}/{version}/warm")
+async def warm_dataset_cache(dataset_id: str, version: str, request: Request):
+    from optimus.dashboard.onboarding import same_origin
+    from optimus.dataset import Dataset
+
+    same_origin(request)
+    if not safe_component(dataset_id) or not safe_component(version):
+        raise HTTPException(400, "Invalid dataset_id or version")
+    cluster = get_cluster()
+    src = os.path.join(cluster.config.dataset.controller_storage, dataset_id, version)
+    if not os.path.isdir(src):
+        raise HTTPException(404, f"Dataset '{dataset_id}/{version}' not found")
+    try:
+        manifest = await asyncio.to_thread(
+            cluster.dataset_manager.prepare_dataset,
+            Dataset(source=src, dataset_id=dataset_id, version=version),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(400, str(exc))
+
+    workers = [w for w in cluster.config.workers if w.enabled]
+    results = []
+    for w in workers:
+        try:
+            summary = await asyncio.to_thread(
+                cluster.cache_coordinator.warm_cache, w.hostname, w.port, dataset_id, version
+            )
+            results.append({
+                "hostname": w.hostname,
+                "ok": True,
+                "cached_files": summary.cached_files_count,
+                "cached_bytes": summary.total_cached_bytes,
+                "cache_hits": summary.cache_hits,
+                "cache_misses": summary.cache_misses,
+            })
+        except Exception as exc:
+            results.append({"hostname": w.hostname, "ok": False, "error": str(exc)})
+    return {
+        "dataset_id": dataset_id,
+        "version": version,
+        "total_files": manifest.total_files,
+        "total_bytes": manifest.total_bytes,
+        "workers": results,
+    }
+
+
+@app.delete("/api/datasets/{dataset_id}/{version}")
+async def delete_dataset_version(dataset_id: str, version: str, request: Request):
+    from optimus.dashboard.onboarding import local_provisioning
+
+    local_provisioning(request)
+    if not safe_component(dataset_id) or not safe_component(version):
+        raise HTTPException(400, "Invalid dataset_id or version")
+    cluster = get_cluster()
+    root = Path(cluster.config.dataset.controller_storage).resolve()
+    target = (root / dataset_id / version).resolve()
+    if root not in target.parents or not target.is_dir():
+        raise HTTPException(404, f"Dataset '{dataset_id}/{version}' not found")
+    await asyncio.to_thread(shutil.rmtree, target)
+    parent = target.parent
+    if parent != root and parent.is_dir() and not any(parent.iterdir()):
+        await asyncio.to_thread(parent.rmdir)
+    return {"status": "deleted", "dataset_id": dataset_id, "version": version}
+
+
+@app.get("/api/health/preflight")
+async def get_preflight():
+    from optimus.ops import preflight_report
+
+    return await asyncio.to_thread(preflight_report, get_cluster())
+
+
+@app.post("/api/storage/remount")
+async def remount_storage(req: WorkerOpsRequest, request: Request):
+    from optimus.dashboard.onboarding import local_provisioning
+    from optimus.ops import remount_workers
+
+    local_provisioning(request)
+    results = await asyncio.to_thread(
+        remount_workers, get_cluster(), req.hostnames, req.user
+    )
+    return {"results": results, "ok": all(r["ok"] for r in results)}
+
+
+@app.post("/api/nodes/sync-code")
+async def sync_nodes_code(req: WorkerOpsRequest, request: Request):
+    from optimus.dashboard.onboarding import local_provisioning
+    from optimus.ops import sync_worker_code
+
+    local_provisioning(request)
+    try:
+        results = await asyncio.to_thread(
+            sync_worker_code,
+            get_cluster(),
+            req.hostnames,
+            req.user,
+            not req.code_only,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(400, str(exc))
+    return {"results": results, "ok": all(r["ok"] for r in results)}
 
 
 @app.get("/api/cache")
