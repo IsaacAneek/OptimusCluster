@@ -242,7 +242,6 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
         >
           <ConnectionForm
             identities={identities}
-            storage={data?.storage_server ?? ""}
             onStarted={(id) => {
               setOperation(id);
               setIdentities(undefined);
@@ -257,12 +256,10 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
 
 export function ConnectionForm({
   identities,
-  storage,
   onStarted,
   maintenance,
 }: {
   identities: Identity[];
-  storage: string;
   onStarted: (id: string) => void;
   maintenance?: MaintenancePlan;
 }) {
@@ -270,7 +267,6 @@ export function ConnectionForm({
   const [password, setPassword] = useState("");
   const [sudoPassword, setSudoPassword] = useState("");
   const [sameSudo, setSameSudo] = useState(true);
-  const [server, setServer] = useState(storage);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [accepted, setAccepted] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
@@ -296,7 +292,6 @@ export function ConnectionForm({
           password: password || null,
           same_sudo_password: sameSudo,
           sudo_password: sudoPassword || null,
-          storage_server: server,
           nodes: identities.map((h) => ({
             ip: h.ip,
             username: overrides[h.ip] || null,
@@ -434,16 +429,6 @@ export function ConnectionForm({
           />
         </label>
       )}
-      {maintenance?.action !== "uninstall" && <label className="field">
-        NFS storage server
-        <input
-          required
-          value={server}
-          pattern="[A-Za-z0-9_.-]+"
-          onChange={(e) => setServer(e.target.value)}
-          placeholder="Storage server IP or hostname"
-        />
-      </label>}
       <p className="muted">
         Dataset and checkpoint exports must already exist. Existing active
         mounts from another source are left intact and reported as a setup

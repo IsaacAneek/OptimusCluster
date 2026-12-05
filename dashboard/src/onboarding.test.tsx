@@ -40,7 +40,6 @@ it("requires fingerprint acceptance before submitting shared credentials", async
   render(
     <ConnectionForm
       identities={[identity]}
-      storage="isaac.local"
       onStarted={started}
     />,
   );
@@ -59,6 +58,8 @@ it("requires fingerprint acceptance before submitting shared credentials", async
   const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string);
   expect(body.password).toBe("test-password");
   expect(body.nodes[0].trust).toBe(true);
+  expect(body.storage_server).toBeUndefined();
+  expect(screen.queryByLabelText("NFS storage server")).toBeNull();
   expect(
     (screen.getByLabelText("Shared SSH password") as HTMLInputElement).value,
   ).toBe("");
@@ -68,7 +69,6 @@ it("blocks changed host fingerprints", () => {
   render(
     <ConnectionForm
       identities={[{ ...identity, trust: "changed" }]}
-      storage="isaac.local"
       onStarted={() => {}}
     />,
   );
@@ -88,7 +88,6 @@ it("offers individual usernames and separate sudo credentials", async () => {
   render(
     <ConnectionForm
       identities={[{ ...identity, trust: "known" }]}
-      storage="isaac.local"
       onStarted={() => {}}
     />,
   );

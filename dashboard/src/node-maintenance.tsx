@@ -29,7 +29,7 @@ export function useNodeMaintenance(onFinished: () => void) {
     {error && <Notice tone="error">{error}</Notice>}
     {id && <OperationProgress id={id} onReady={onFinished} onRefreshCluster={onFinished} />}
     {plan && <Modal title={plan.action === "uninstall" ? "Approve node uninstall" : "Approve node re-initialization"} onClose={() => setPlan(undefined)}>
-      <ConnectionForm identities={plan.hosts} storage={plan.storage_server} maintenance={plan} onStarted={id => { setOperation(id); setPlan(undefined); history.refresh(); }} />
+      <ConnectionForm identities={plan.hosts} maintenance={plan} onStarted={id => { setOperation(id); setPlan(undefined); history.refresh(); }} />
     </Modal>}
   </> };
 }

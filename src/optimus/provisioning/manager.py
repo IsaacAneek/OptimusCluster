@@ -701,17 +701,11 @@ class ProvisioningManager:
         try:
             cluster = self.get_cluster()
             action = getattr(request, "action", "install")
-            server = (
-                request.storage_server
-                or cluster.config.dataset.nfs_server
-                or self.local_ip
-            )
-            if action == "uninstall":
-                server = cluster.config.dataset.nfs_server
+            server = cluster.config.dataset.nfs_server
             if action != "uninstall" and (
                 not server or not re.fullmatch(r"[A-Za-z0-9_.-]+", server)
             ):
-                raise OnboardingError("A valid NFS storage server is required.")
+                raise OnboardingError("Generate config.yaml before provisioning; dataset.nfs_server must name the configured storage server.")
             with self.lock:
 
                 def prepare(data):

@@ -39,9 +39,6 @@ class ProvisionRequest(BaseModel):
     password: Optional[SecretStr] = None
     same_sudo_password: bool = True
     sudo_password: Optional[SecretStr] = None
-    storage_server: str = Field(
-        default="", max_length=253, pattern=r"^[A-Za-z0-9_.-]*$"
-    )
 
 
 class MaintenancePlanRequest(BaseModel):
@@ -99,7 +96,7 @@ class PrivateValidationRoute(APIRoute):
                 # FastAPI's usual validation response can echo the entire input body.
                 raise HTTPException(
                     422,
-                    "Invalid onboarding request. Check node selection, usernames, and storage server.",
+                    "Invalid onboarding request. Check node selection, usernames, fingerprints, and approval fields.",
                 )
 
         return private_handler
