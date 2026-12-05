@@ -249,8 +249,12 @@ def test_worker_trains_with_example_factories(tmp_path):
     out = proc.stdout + proc.stderr
     assert "example.cifar10:build_model" in out
     assert "Training completed successfully" in out
+    assert "Formatting field not found in record" not in out
+    assert "Initializing PyTorch DDP process" in out
     with open(tmp_path / "logs" / "factory-e2e_status.json") as f:
-        assert json.load(f)["global_step"] == 2
+        status = json.load(f)
+        assert status["global_step"] == 2
+        assert status["epoch"] == 1
 
 
 def test_worker_legacy_default_model(tmp_path):

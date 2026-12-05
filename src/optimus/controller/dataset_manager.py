@@ -44,25 +44,34 @@ class DatasetManager:
             return None
         return DatasetManifest.load(manifest_file)
 
-    def prepare_dataset(self, dataset: Dataset, force_rehash: bool = False) -> DatasetManifest:
+    def prepare_dataset(
+        self,
+        dataset: Dataset,
+        force_rehash: bool = False,
+        allow_empty: bool = False,
+    ) -> DatasetManifest:
         """
         Imports or downloads dataset files into /storage_root/<id>/<version>/,
         computes SHA-256 for all files, and publishes manifest.json.
         """
         dest_dir = self.get_dataset_version_dir(dataset.dataset_id, dataset.version)
-        os.makedirs(dest_dir, exist_ok=True)
         manifest_path = self.get_manifest_path(dataset.dataset_id, dataset.version)
 
         if not force_rehash and os.path.isfile(manifest_path):
-            logger.info(f"Using existing manifest for {dataset.dataset_id}:{dataset.version}")
             manifest = DatasetManifest.load(manifest_path)
-            dataset.manifest = manifest
-            return manifest
+            if manifest.total_files > 0 or allow_empty:
+                logger.info(f"Using existing manifest for {dataset.dataset_id}:{dataset.version}")
+                dataset.manifest = manifest
+                return manifest
+            logger.warning(
+                f"Existing manifest for {dataset.dataset_id}:{dataset.version} is empty; rehashing..."
+            )
 
         # Import source if not already populated
         source = dataset.source
         if os.path.isdir(source):
             if os.path.abspath(source) != os.path.abspath(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
                 logger.info(f"Copying dataset from directory '{source}' to '{dest_dir}'")
                 for item in os.listdir(source):
                     s = os.path.join(source, item)
@@ -75,9 +84,11 @@ class DatasetManager:
                         shutil.copy2(s, d)
         elif os.path.isfile(source):
             # Archive file
+            os.makedirs(dest_dir, exist_ok=True)
             self._extract_archive(source, dest_dir)
         elif source.startswith(("http://", "https://")):
             # Remote URL download
+            os.makedirs(dest_dir, exist_ok=True)
             temp_archive = os.path.join(dest_dir, f"download_{os.getpid()}.archive")
             try:
                 logger.info(f"Downloading dataset from '{source}'...")
@@ -92,17 +103,26 @@ class DatasetManager:
         files: list[FileEntry] = []
         total_bytes = 0
 
-        for root, _, filenames in os.walk(dest_dir):
-            for fname in sorted(filenames):
-                if fname == "manifest.json" or fname.startswith("."):
-                    continue
-                full_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(full_path, dest_dir)
-                size = os.path.getsize(full_path)
-                sha = compute_sha256(full_path)
-                files.append(FileEntry(path=rel_path, size=size, sha256=sha))
-                total_bytes += size
+        if os.path.isdir(dest_dir):
+            for root, _, filenames in os.walk(dest_dir):
+                for fname in sorted(filenames):
+                    if fname == "manifest.json" or fname.startswith("."):
+                        continue
+                    full_path = os.path.join(root, fname)
+                    rel_path = os.path.relpath(full_path, dest_dir)
+                    size = os.path.getsize(full_path)
+                    sha = compute_sha256(full_path)
+                    files.append(FileEntry(path=rel_path, size=size, sha256=sha))
+                    total_bytes += size
 
+        if not files and not allow_empty:
+            raise FileNotFoundError(
+                f"Dataset '{dataset.dataset_id}:{dataset.version}' has no files in '{dest_dir}' "
+                f"(source='{source}'). Populate the dataset directory before training, or pass "
+                "allow_synthetic_data=True."
+            )
+
+        os.makedirs(dest_dir, exist_ok=True)
         manifest = DatasetManifest(
             dataset_id=dataset.dataset_id,
             version=dataset.version,

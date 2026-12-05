@@ -259,7 +259,9 @@ class Trainer:
         logger.info(f"Starting Optimus managed training for job '{self.job_id}'")
 
         # 1. Authoritative dataset preparation & cryptographic manifest
-        manifest = self.cluster.dataset_manager.prepare_dataset(self.dataset)
+        manifest = self.cluster.dataset_manager.prepare_dataset(
+            self.dataset, allow_empty=self.allow_synthetic_data
+        )
 
         # 2. Package training parameters (import paths + JSON kwargs only)
         training_args = self.build_training_args()

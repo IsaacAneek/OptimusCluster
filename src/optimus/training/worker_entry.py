@@ -30,10 +30,29 @@ from optimus.training.factories import (
 )
 from optimus.training.sampler import OptimusDistributedSampler
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [Rank %(rank)s] %(message)s",
-)
+class _RankFilter(logging.Filter):
+    """Ensures every LogRecord in the worker process carries a `rank` field."""
+
+    def __init__(self, rank: str):
+        super().__init__()
+        self._rank = rank
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not hasattr(record, "rank"):
+            record.rank = self._rank
+        return True
+
+
+def configure_logging(rank: int) -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s [%(levelname)s] [Rank %(rank)s] %(message)s")
+    )
+    handler.addFilter(_RankFilter(str(rank)))
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
 
 
 def get_logger(rank: int):
@@ -119,6 +138,7 @@ def run_training():
     resume_path = os.environ.get("OPTIMUS_RESUME_CHECKPOINT")
     logs_dir = os.environ.get("OPTIMUS_LOGS_DIR", training_args.get("logs_dir", DEFAULT_PATHS["logging"]["directory"]))
 
+    configure_logging(rank)
     logger = get_logger(rank)
     logger.info(f"Starting worker training process for job '{job_id}' (World size: {world_size})")
 
@@ -246,12 +266,13 @@ def run_training():
             avg_loss = epoch_loss / max(1, len(loader))
             throughput = samples_processed / duration
 
+            completed_epoch = epoch + 1
             logger.info(
-                f"Epoch {epoch}/{epochs-1} complete - Loss: {avg_loss:.4f}, Throughput: {throughput:.1f} samples/s"
+                f"Epoch {completed_epoch}/{epochs} complete - Loss: {avg_loss:.4f}, Throughput: {throughput:.1f} samples/s"
             )
 
-            # Update status file for optimusd
-            update_status_file(logs_dir, job_id, epoch, global_step, avg_loss, throughput)
+            # Update status file for optimusd (1-based completed epoch count)
+            update_status_file(logs_dir, job_id, completed_epoch, global_step, avg_loss, throughput)
 
             # Rank 0 commits atomic checkpoint
             if rank == 0:

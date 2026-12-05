@@ -80,6 +80,52 @@ def test_dataset_missing_is_non_retryable(tmp_path):
         run()
 
 
+def test_file_not_found_is_non_retryable(tmp_path):
+    msg = "Process exited with code 1\nFileNotFoundError: No class subdirectories found"
+    run, _ = _manager(tmp_path, {"a": [(JobState.JOB_FAILED, msg)]})
+    with pytest.raises(NonRetryableJobError, match="FileNotFoundError"):
+        run()
+
+
+def test_monitor_and_finalize_record_last_checkpoint_path(tmp_path):
+    import json
+    from unittest.mock import Mock
+
+    ckpt_dir = tmp_path / "checkpoints" / "ckpt-job" / "checkpoint-0001"
+    ckpt_dir.mkdir(parents=True)
+    (ckpt_dir / "model.pt").write_bytes(b"weights")
+
+    ckpt_mgr = Mock()
+    ckpt_mgr.get_latest_checkpoint_dir.return_value = str(ckpt_dir)
+
+    clients = {"a": _Client([JobState.JOB_COMPLETED])}
+    jm = JobManager(
+        scheduler=None,
+        launcher=None,
+        probe_manager=SimpleNamespace(probe_all=lambda: None, get_all_states=lambda: []),
+        client_manager=SimpleNamespace(get_client=lambda host, port: clients[host]),
+        runs_dir=str(tmp_path / "runs"),
+    )
+    nodes = [SimpleNamespace(hostname="a", port=1, rank=0)]
+    record = JobRecord(
+        job_id="ckpt-job",
+        dataset_id="d",
+        dataset_version="v1",
+        world_size=1,
+        status=JobState.JOB_RUNNING,
+    )
+    assert jm._monitor_job_execution(
+        record, SimpleNamespace(selected_nodes=nodes), ckpt_mgr, poll_interval=0
+    ) is True
+    assert record.last_checkpoint_path == str(ckpt_dir)
+
+    record.last_checkpoint_path = ""
+    jm._finalize_completed_job(record, ckpt_mgr, {"epochs": 2})
+    assert record.last_checkpoint_path == str(ckpt_dir)
+    persisted = json.loads((tmp_path / "runs" / "ckpt-job" / "job.json").read_text())
+    assert persisted["last_checkpoint_path"] == str(ckpt_dir)
+
+
 def test_miss_limit_is_sane():
     assert MAX_STATUS_MISSES >= 3
 

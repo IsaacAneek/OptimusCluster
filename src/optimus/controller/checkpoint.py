@@ -42,7 +42,6 @@ class CheckpointManager:
         self.job_dir = os.path.join(os.path.abspath(base_dir), job_id)
         self.job_id = job_id
         self.max_retained = max_retained
-        os.makedirs(self.job_dir, exist_ok=True)
         self.latest_pointer_file = os.path.join(self.job_dir, "latest.json")
 
     def get_latest_checkpoint_dir(self) -> Optional[str]:
@@ -77,6 +76,7 @@ class CheckpointManager:
         import torch
         final_dir = os.path.join(self.job_dir, f"checkpoint-{epoch:04d}")
         temp_dir = f"{final_dir}.tmp.{os.getpid()}"
+        os.makedirs(self.job_dir, exist_ok=True)
         os.makedirs(temp_dir, exist_ok=True)
 
         try:
@@ -177,6 +177,8 @@ class CheckpointManager:
 
     def _prune_older_checkpoints(self) -> None:
         """Retains only the latest max_retained checkpoint directories."""
+        if not os.path.isdir(self.job_dir):
+            return
         entries = []
         for name in os.listdir(self.job_dir):
             if name.startswith("checkpoint-") and not name.endswith(".tmp"):

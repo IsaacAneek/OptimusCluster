@@ -65,3 +65,27 @@ def test_atomic_checkpoint_lifecycle(tmp_path):
     # Verify weights match exactly
     for p1, p2 in zip(model.parameters(), new_model.parameters()):
         assert torch.equal(p1, p2)
+
+
+def test_checkpoint_manager_creates_job_dir_lazily(tmp_path):
+    ckpt_dir = str(tmp_path / "checkpoints")
+    mgr = CheckpointManager(base_dir=ckpt_dir, job_id="lazy_job", max_retained=3)
+
+    assert not os.path.exists(mgr.job_dir)
+    assert mgr.get_latest_checkpoint_dir() is None
+    assert not os.path.exists(mgr.job_dir)
+
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    saved = mgr.save_checkpoint(
+        model=model,
+        optimizer=optimizer,
+        epoch=0,
+        global_step=1,
+        dataset_id="ds",
+        dataset_version="v1",
+        world_size=1,
+        loss=0.5,
+    )
+    assert os.path.isdir(saved)
+    assert mgr.get_latest_checkpoint_dir() == saved

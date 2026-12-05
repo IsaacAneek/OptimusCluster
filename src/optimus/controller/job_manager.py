@@ -36,6 +36,7 @@ MAX_STATUS_MISSES = 5
 # the error. Matched against the worker's error_message (which carries the traceback).
 NON_RETRYABLE_ERRORS = (
     "DatasetUnavailableError",
+    "FileNotFoundError",
     "FactoryResolutionError",
     "ModuleNotFoundError",
     "ImportError",
@@ -329,6 +330,11 @@ class JobManager:
                     logger.error(record.error_message)
                     return False
 
+            if checkpoint_mgr is not None:
+                latest_ckpt = checkpoint_mgr.get_latest_checkpoint_dir()
+                if latest_ckpt:
+                    record.last_checkpoint_path = latest_ckpt
+
             self._persist(record)
 
             # Check if all ranks completed
@@ -365,10 +371,12 @@ class JobManager:
         os.makedirs(job_run_dir, exist_ok=True)
 
         latest_ckpt = checkpoint_mgr.get_latest_checkpoint_dir()
-        if latest_ckpt and os.path.isfile(os.path.join(latest_ckpt, "model.pt")):
-            final_model_path = os.path.join(job_run_dir, "final_model.pt")
-            shutil.copy2(os.path.join(latest_ckpt, "model.pt"), final_model_path)
-            logger.info(f"Saved final model weights to '{final_model_path}'")
+        if latest_ckpt:
+            record.last_checkpoint_path = latest_ckpt
+            if os.path.isfile(os.path.join(latest_ckpt, "model.pt")):
+                final_model_path = os.path.join(job_run_dir, "final_model.pt")
+                shutil.copy2(os.path.join(latest_ckpt, "model.pt"), final_model_path)
+                logger.info(f"Saved final model weights to '{final_model_path}'")
 
         # Save metrics
         metrics = {

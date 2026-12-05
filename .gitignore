@@ -68,3 +68,4 @@ Thumbs.db
 
 # Controller-local onboarding host trust
 /.optimus/
+/report

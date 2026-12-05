@@ -39,6 +39,9 @@ def generate_synthetic_dataset(
             total_generated += 1
 
     print(f"Successfully generated {total_generated} image files across {len(classes)} classes.")
+    manifest_path = os.path.join(output_dir, "manifest.json")
+    if os.path.isfile(manifest_path):
+        os.remove(manifest_path)
     return output_dir
 
 
