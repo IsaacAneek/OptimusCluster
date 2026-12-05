@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import yaml
+from optimus.paths import DEFAULT_ROOT, DEFAULT_PATHS, managed_layout
 
 DISCOVER_HINT = "Run `optimus discover` (or press Scan in the dashboard) to generate the worker list."
 
@@ -53,7 +54,9 @@ class NetworkConfig:
 
 @dataclass
 class DeploymentConfig:
-    install_root: str = "/opt/optimus"
+    install_root: str = DEFAULT_ROOT
+    repository_url: str = "https://github.com/ISaacaneek/OptimusCluster.git"
+    repository_ref: str = "main"
     worker_config: str = "/etc/optimus/config.yaml"
     service_unit: str = "/etc/systemd/system/optimusd.service"
 
@@ -77,25 +80,25 @@ class CommunicationConfig:
 
 @dataclass
 class DatasetConfig:
-    controller_storage: str = "/srv/datasets"
+    controller_storage: str = DEFAULT_PATHS["dataset"]["controller_storage"]
     nfs_server: str = ""  # generated storage identity; consumed by API and worker setup
-    nfs_export: str = "/srv/datasets"
-    worker_nfs_mount: str = "/mnt/nfs-origin"
-    fuse_mount: str = "/mnt/dataset"
+    nfs_export: str = DEFAULT_PATHS["dataset"]["nfs_export"]
+    worker_nfs_mount: str = DEFAULT_PATHS["dataset"]["worker_nfs_mount"]
+    fuse_mount: str = DEFAULT_PATHS["dataset"]["fuse_mount"]
 
 
 @dataclass
 class CacheConfig:
-    directory: str = "/var/cache/optimus"
-    database: str = "/var/cache/optimus/cache.db"
+    directory: str = DEFAULT_PATHS["cache"]["directory"]
+    database: str = DEFAULT_PATHS["cache"]["database"]
     max_capacity_gb: int = 50
 
 
 @dataclass
 class TrainingConfig:
     backend: str = "gloo"
-    checkpoint_directory: str = "/srv/checkpoints"
-    checkpoint_nfs_export: str = "/srv/checkpoints"
+    checkpoint_directory: str = DEFAULT_PATHS["training"]["checkpoint_directory"]
+    checkpoint_nfs_export: str = DEFAULT_PATHS["training"]["checkpoint_nfs_export"]
     # Optional override when the dashboard mounts checkpoints at another path.
     worker_checkpoint_directory: str = ""
     max_restarts: int = 3
@@ -103,14 +106,14 @@ class TrainingConfig:
 
 @dataclass
 class SchedulerConfig:
-    output_directory: str = "./runs"
+    output_directory: str = DEFAULT_PATHS["scheduler"]["output_directory"]
     default_workers: int = 2
 
 
 @dataclass
 class LoggingConfig:
     level: str = "INFO"
-    directory: str = "./logs"
+    directory: str = DEFAULT_PATHS["logging"]["directory"]
 
 
 @dataclass
@@ -131,16 +134,22 @@ class OptimusConfig:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "OptimusConfig":
+        layout = managed_layout(
+            data.get("deployment", {}).get("install_root", DEFAULT_ROOT)
+        )
         cluster_data = data.get("cluster", {})
         controller_data = data.get("controller", {})
         discovery_data = data.get("discovery", {})
         workers_data = data.get("workers", [])
         communication_data = data.get("communication", {})
-        dataset_data = data.get("dataset", {})
-        cache_data = data.get("cache", {})
-        training_data = data.get("training", {})
-        scheduler_data = data.get("scheduler", {})
-        logging_data = data.get("logging", {})
+        dataset_data = dict(layout["dataset"], **data.get("dataset", {}))
+        cache_data = dict(layout["cache"], **data.get("cache", {}))
+        training_data = dict(layout["training"], **data.get("training", {}))
+        # The worker root follows an explicitly configured controller root unless overridden.
+        if "worker_checkpoint_directory" not in data.get("training", {}):
+            training_data["worker_checkpoint_directory"] = ""
+        scheduler_data = dict(layout["scheduler"], **data.get("scheduler", {}))
+        logging_data = dict(layout["logging"], **data.get("logging", {}))
 
         workers = []
         for w in workers_data:
@@ -176,6 +185,7 @@ class OptimusConfig:
     @classmethod
     def load(cls, config_path: str = None) -> "OptimusConfig":
         from optimus.configuration import config_path as canonical_path
+
         path = canonical_path(config_path)
         if not path.is_file():
             raise FileNotFoundError(
@@ -203,6 +213,10 @@ class OptimusConfig:
         return str(Path(self.deployment.install_root) / "venv")
 
     @property
+    def repository_directory(self) -> str:
+        return str(Path(self.deployment.install_root) / "repo")
+
+    @property
     def worker_log_root(self) -> str:
         path = Path(self.logging.directory)
         return str(path if path.is_absolute() else Path(self.worker_code_root) / path)
@@ -217,6 +231,11 @@ class OptimusConfig:
 
     def validate(self) -> None:
         """Validates configuration sanity and thresholds."""
+        root = Path(self.deployment.install_root)
+        if not root.is_absolute() or ".." in root.parts or len(root.parts) < 3:
+            raise ValueError(
+                "deployment.install_root must be an absolute, dedicated directory."
+            )
         if not self.controller.hostname:
             raise ValueError("Controller hostname cannot be empty.")
         if not (1024 <= self.controller.tcp_port <= 65535):

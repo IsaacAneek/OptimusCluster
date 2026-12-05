@@ -11,7 +11,7 @@ import tempfile
 import threading
 
 import yaml
-from optimus.cluster import OptimusConfig
+from optimus.cluster import OptimusConfig, managed_layout
 
 _LOCK = threading.RLock()
 
@@ -90,7 +90,6 @@ def preferred_address(ip, name=""):
     return ip
 
 
-
 class ConfigStore:
     def __init__(self, path=None):
         self.path = config_path(path)
@@ -104,10 +103,24 @@ class ConfigStore:
 
         with _LOCK:
             data = read_data(self.path)
+            warnings = []
+            changed_paths = []
+            for section, values in managed_layout(
+                data["deployment"]["install_root"]
+            ).items():
+                changed_paths.extend(
+                    f"{section}.{key}"
+                    for key, value in values.items()
+                    if data[section].get(key) and data[section][key] != value
+                )
+                data[section].update(values)
+            if changed_paths:
+                warnings.append(
+                    f'Normalized deployment paths under {data["deployment"]["install_root"]}: {", ".join(changed_paths)}. Existing data/mounts were not moved. Prepare the controller exports before re-initializing workers.'
+                )
             data["cluster"]["secret"] = data["cluster"][
                 "secret"
             ] or secrets.token_urlsafe(24)
-            warnings = []
             try:
                 network = discover.detect_network(data["discovery"]["interface"])
             except discover.DiscoveryError as exc:
@@ -206,6 +219,9 @@ def worker_settings(config):
         config = OptimusConfig.from_dict(config)
     return dict(
         INSTALL_ROOT=config.deployment.install_root,
+        REPO_DIR=config.repository_directory,
+        REPO_URL=config.deployment.repository_url,
+        REPO_REF=config.deployment.repository_ref,
         VENV=config.worker_venv,
         WORKDIR=config.worker_code_root,
         WORKER_CONFIG=config.deployment.worker_config,

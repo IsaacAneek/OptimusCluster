@@ -70,7 +70,9 @@ def network(monkeypatch):
     return state
 
 
-def test_generation_uses_current_controller_for_nfs_and_preserves_workers(tmp_path, network):
+def test_generation_uses_current_controller_for_nfs_and_preserves_workers(
+    tmp_path, network
+):
     path = tmp_path / "config.yaml"
     data = asdict(OptimusConfig())
     data["cluster"]["secret"] = "keep-secret"
@@ -116,6 +118,25 @@ def test_no_nmap_still_creates_config_and_preserves_existing_workers(
     assert loaded.cluster.secret and loaded.network.gateway == "192.168.0.254"
     assert "nmap unavailable" in report["warnings"]
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_one_root_drives_repository_nfs_and_runtime_paths(tmp_path, network):
+    from optimus.paths import managed_layout
+
+    path = tmp_path / "config.yaml"
+    data = asdict(OptimusConfig())
+    data["deployment"]["install_root"] = "/opt/lab-optimus"
+    data["dataset"]["worker_nfs_mount"] = "/mnt/old-optimus"
+    save_data(path, data)
+    report = ConfigStore(path).generate()
+    config = OptimusConfig.load(path)
+    for section, values in managed_layout("/opt/lab-optimus").items():
+        for key, value in values.items():
+            assert getattr(getattr(config, section), key) == value
+    assert config.repository_directory == "/opt/lab-optimus/repo"
+    assert worker_settings(config)["REPO_DIR"] == "/opt/lab-optimus/repo"
+    assert worker_settings(config)["DATA_MOUNT"] == "/opt/lab-optimus/datasets"
+    assert any("Existing data/mounts were not moved" in w for w in report["warnings"])
 
 
 def test_no_route_does_not_invent_a_gateway(tmp_path, monkeypatch):
@@ -221,7 +242,9 @@ def test_sdk_reload_updates_all_live_consumers(tmp_path):
         cluster.close()
 
 
-def test_backend_startup_does_not_generate_scan_or_probe(tmp_path, network, monkeypatch):
+def test_backend_startup_does_not_generate_scan_or_probe(
+    tmp_path, network, monkeypatch
+):
     from optimus.dashboard import app as dashboard
     from fastapi.testclient import TestClient
 
@@ -250,7 +273,10 @@ def test_backend_startup_does_not_generate_scan_or_probe(tmp_path, network, monk
         assert response.status_code == 200
         assert "cluster" not in response.json()
         assert response.json()["worker_api_port"] == 45870
-        assert client.get("/api/overview").json()["controller_hostname"] == loaded.controller.hostname
+        assert (
+            client.get("/api/overview").json()["controller_hostname"]
+            == loaded.controller.hostname
+        )
     monkeypatch.setattr(dashboard, "cluster_instance", None)
 
 

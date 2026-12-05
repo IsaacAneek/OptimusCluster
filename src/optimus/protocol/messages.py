@@ -4,6 +4,8 @@ Pure Python dataclass models used as the JSON request/response bodies of the
 optimusd REST API (see optimus.protocol.rest).
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -196,7 +198,7 @@ class JobSubmit(BaseMessage):
     world_size: int = 1
     master_addr: str = "127.0.0.1"
     master_port: int = 29500
-    checkpoint_dir: str = "/srv/checkpoints"
+    checkpoint_dir: str = DEFAULT_PATHS["training"]["checkpoint_directory"]
     training_entrypoint: str = "optimus.training.worker_entry"
     training_args_json: str = "{}"
     required_ram_mb: int = 512

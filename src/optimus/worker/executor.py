@@ -4,6 +4,8 @@ Spawns and manages training subprocesses for assigned DDP jobs.
 Validates resource headroom, monitors execution status, and handles termination.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import dataclass
 import json
 import logging
@@ -46,9 +48,9 @@ class JobExecutionRecord:
 class TrainingExecutor:
     """Manages active training process on the worker node."""
 
-    def __init__(self, logs_dir: str = "./logs", dataset_root: str = "/mnt/nfs-origin"):
-        self.logs_dir = os.path.abspath(logs_dir)
-        self.dataset_root = dataset_root
+    def __init__(self, logs_dir: str = None, dataset_root: str = None):
+        self.logs_dir = os.path.abspath(logs_dir or DEFAULT_PATHS["logging"]["directory"])
+        self.dataset_root = dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"]
         os.makedirs(self.logs_dir, exist_ok=True)
         self.current_job: Optional[JobExecutionRecord] = None
         self._lock = threading.Lock()

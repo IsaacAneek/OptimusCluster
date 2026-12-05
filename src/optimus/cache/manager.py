@@ -6,6 +6,8 @@ Replaces the C FUSE filesystem with a lightweight, high-performance Python cachi
 
 import fcntl
 import glob
+from optimus.paths import DEFAULT_PATHS
+
 import hashlib
 import logging
 import os
@@ -32,15 +34,7 @@ class CacheManager:
         db_path: Optional[str] = None,
         max_capacity_gb: int = 50,
     ):
-        if cache_dir:
-            self.cache_dir = os.path.abspath(cache_dir)
-        else:
-            default_dir = "/var/cache/optimus"
-            try:
-                os.makedirs(default_dir, exist_ok=True)
-                self.cache_dir = default_dir
-            except (PermissionError, OSError):
-                self.cache_dir = os.path.expanduser("~/.cache/optimus")
+        self.cache_dir = os.path.abspath(cache_dir or DEFAULT_PATHS["cache"]["directory"])
 
         self.files_dir = os.path.join(self.cache_dir, "files")
         self.temp_dir = os.path.join(self.cache_dir, "temporary")

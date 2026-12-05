@@ -4,6 +4,8 @@ Tracks complete cached files, verification hashes, revisions, and access statist
 Operates with WAL mode and process-safe transactions.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import dataclass
 import logging
 import os
@@ -69,17 +71,7 @@ class CacheRegistry:
     """Manages the worker's local SQLite cache database."""
 
     def __init__(self, db_path: Optional[str] = None):
-        if db_path:
-            self.db_path = os.path.abspath(db_path)
-        else:
-            default_db = "/var/cache/optimus/cache.db"
-            try:
-                os.makedirs(os.path.dirname(default_db), exist_ok=True)
-                self.db_path = default_db
-            except (PermissionError, OSError):
-                user_dir = os.path.expanduser("~/.cache/optimus")
-                os.makedirs(user_dir, exist_ok=True)
-                self.db_path = os.path.join(user_dir, "cache.db")
+        self.db_path = os.path.abspath(db_path or DEFAULT_PATHS["cache"]["database"])
 
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()

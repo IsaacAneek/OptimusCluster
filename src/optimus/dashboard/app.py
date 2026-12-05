@@ -177,7 +177,7 @@ def get_overview():
             except Exception:
                 pass
 
-    checkpoint_dir = cluster.config.training.checkpoint_directory or "/srv/checkpoints"
+    checkpoint_dir = cluster.config.training.checkpoint_directory
     total_checkpoints = 0
     if os.path.isdir(checkpoint_dir):
         try:
@@ -521,9 +521,9 @@ def _scan_local_checkpoints(base_dir: str, runs_dir: str) -> List[Dict[str, Any]
 
 
 async def collect_checkpoints_data(cluster: Optimus) -> Dict[str, Any]:
-    base_dir = cluster.config.training.checkpoint_directory or "/srv/checkpoints"
+    base_dir = cluster.config.training.checkpoint_directory
     worker_dir = cluster.config.training.worker_checkpoint_directory or base_dir
-    runs_dir = cluster.config.scheduler.output_directory or "./runs"
+    runs_dir = cluster.config.scheduler.output_directory
     loop = asyncio.get_event_loop()
 
     # 1. Local controller scan
@@ -638,7 +638,7 @@ async def get_checkpoints():
 @app.get("/api/checkpoints/{job_id}/{checkpoint_name}/metadata")
 async def get_checkpoint_metadata(job_id: str, checkpoint_name: str):
     cluster = get_cluster()
-    base_dir = cluster.config.training.checkpoint_directory or "/srv/checkpoints"
+    base_dir = cluster.config.training.checkpoint_directory
     if not safe_component(job_id) or not safe_component(checkpoint_name):
         raise HTTPException(400, "Invalid checkpoint identifier")
     meta_path = os.path.join(base_dir, job_id, checkpoint_name, "metadata.json")

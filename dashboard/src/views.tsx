@@ -11,6 +11,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api, bytes, duration, number, usePoll } from "./api";
+import { useNodeMaintenance } from "./node-maintenance";
 import type {
   Cache,
   Checkpoint,
@@ -246,6 +247,10 @@ function NodeCard({ worker: w }: { worker: Worker }) {
 }
 export function NodesView() {
   const nodes = usePoll<Worker[]>("/api/workers", 1000);
+  const [selected, setSelected] = useState<string[]>([]);
+  const maintenance = useNodeMaintenance(() => nodes.refresh());
+  const names = nodes.data?.map(n => n.hostname) ?? [];
+  const targets = selected.filter(name => names.includes(name));
   const storage = usePoll<StorageNode[]>("/api/storage", 10000);
   const versions = new Set(
     storage.data
@@ -264,11 +269,19 @@ export function NodesView() {
       <Panel
         title="Training nodes"
         description="CPU, memory, temperature, and worker availability"
+        action={<div className="node-actions">
+          <button className="button secondary" disabled={maintenance.busy || !names.length} onClick={() => maintenance.open("reinitialize", targets)}>{targets.length ? `Re-initialize Selected Nodes (${targets.length})` : "Re-initialize All Nodes"}</button>
+          <button className="button danger" disabled={maintenance.busy || !names.length} onClick={() => maintenance.open("uninstall", targets)}>{targets.length ? `Uninstall Selected Nodes (${targets.length})` : "Uninstall All Nodes"}</button>
+        </div>}
       >
         {nodes.data?.length ? (
           <div className="node-grid">
             {nodes.data.map((w) => (
-              <NodeCard worker={w} key={w.hostname} />
+              <div className="managed-node" key={w.hostname}>
+                <label className="node-selection"><input type="checkbox" checked={targets.includes(w.hostname)} aria-label={`Select node ${w.hostname}`} onChange={e => setSelected(s => e.target.checked ? [...s,w.hostname] : s.filter(n => n !== w.hostname))} /> Select {w.hostname}</label>
+                <NodeCard worker={w} />
+                <div className="node-actions"><button className="button secondary" disabled={maintenance.busy} onClick={() => maintenance.open("reinitialize", [w.hostname])}>Re-initialize Node</button><button className="button danger" disabled={maintenance.busy} onClick={() => maintenance.open("uninstall", [w.hostname])}>Uninstall Node</button></div>
+              </div>
             ))}
           </div>
         ) : (
@@ -279,6 +292,7 @@ export function NodesView() {
           )
         )}
       </Panel>
+      {maintenance.content}
       <Panel
         title="Environment & diagnostics"
         description="Read-only checks reported by each node"

@@ -4,6 +4,8 @@ Orchestrates training lifecycle, failure detection, automatic DDP group restart,
 checkpoint restoration, and final model artifact preservation.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import asdict, dataclass
 import json
 import logging
@@ -73,8 +75,8 @@ class JobManager:
         launcher: DDPLauncher,
         probe_manager: ProbeManager,
         client_manager: WorkerClientManager,
-        checkpoint_base_dir: str = "/srv/checkpoints",
-        runs_dir: str = "./runs",
+        checkpoint_base_dir: str = DEFAULT_PATHS["training"]["checkpoint_directory"],
+        runs_dir: str = DEFAULT_PATHS["scheduler"]["output_directory"],
         worker_checkpoint_dir: Optional[str] = None,
     ):
         self.scheduler = scheduler
@@ -84,7 +86,6 @@ class JobManager:
         self.checkpoint_base_dir = checkpoint_base_dir
         self.worker_checkpoint_dir = worker_checkpoint_dir or checkpoint_base_dir
         self.runs_dir = os.path.abspath(runs_dir)
-        os.makedirs(self.runs_dir, exist_ok=True)
 
         self._active_jobs: Dict[str, JobRecord] = {}
 

@@ -4,6 +4,8 @@ Prepares authoritative datasets, computes cryptographic manifests,
 and validates NFS exports and worker mounts.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 import logging
 import os
 from pathlib import Path
@@ -22,7 +24,7 @@ logger = logging.getLogger("optimus.controller.dataset_manager")
 class DatasetManager:
     """Manages authoritative storage and manifest generation on the controller."""
 
-    def __init__(self, storage_root: str = "/srv/datasets"):
+    def __init__(self, storage_root: str = DEFAULT_PATHS["dataset"]["controller_storage"]):
         self.storage_root = os.path.abspath(storage_root)
         # Read-only dashboards must start even before storage is provisioned.
         # prepare_dataset creates the destination when a write is requested.
@@ -125,7 +127,7 @@ class DatasetManager:
         else:
             shutil.copy2(archive_path, target_dir)
 
-    def verify_nfs_export(self, export_path: str = "/srv/datasets") -> bool:
+    def verify_nfs_export(self, export_path: str = DEFAULT_PATHS["dataset"]["nfs_export"]) -> bool:
         """Verifies if the specified path is exported via NFS on the controller."""
         target = os.path.abspath(export_path)
         # Check /var/lib/nfs/etab or exportfs output
@@ -152,7 +154,7 @@ class DatasetManager:
         return False
 
 
-def verify_worker_nfs_mount(mount_point: str = "/mnt/nfs-origin") -> bool:
+def verify_worker_nfs_mount(mount_point: str = DEFAULT_PATHS["dataset"]["worker_nfs_mount"]) -> bool:
     """
     Checks /proc/mounts to verify that the path is actually mounted as NFS (nfs or nfs4).
     Prevents mistaking an ordinary local directory for an NFS mount.

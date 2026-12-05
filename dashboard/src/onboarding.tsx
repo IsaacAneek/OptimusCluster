@@ -47,10 +47,17 @@ type OperationNode = {
   step_finished_at?: Record<string, number>;
   identity?: { hostname: string; architecture: string; python: string };
 };
-type Operation = { id: string; status: string; nodes: OperationNode[] };
+type Operation = { id: string; status: string; action?: string; nodes: OperationNode[] };
+export type MaintenancePlan = {
+  approval_token: string; action: "reinitialize" | "uninstall"; confirmation: string;
+  hosts: Identity[]; paths: string[]; root: string; repository: string;
+  services: string[]; packages: string[]; legacy: string; storage_server: string;
+};
 const stages = [
   ["ssh", "SSH"],
   ["preflight", "Preflight"],
+  ["uninstall", "Remove installation"],
+  ["repository", "Sync repository"],
   ["dependencies", "Dependencies"],
   ["storage", "Storage"],
   ["daemon", "Daemon"],
@@ -252,10 +259,12 @@ export function ConnectionForm({
   identities,
   storage,
   onStarted,
+  maintenance,
 }: {
   identities: Identity[];
   storage: string;
   onStarted: (id: string) => void;
+  maintenance?: MaintenancePlan;
 }) {
   const [username, setUsername] = useState("pi");
   const [password, setPassword] = useState("");
@@ -266,6 +275,7 @@ export function ConnectionForm({
   const [accepted, setAccepted] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [confirmation, setConfirmation] = useState("");
   const blocked = identities.some(
     (h) =>
       h.error ||
@@ -274,13 +284,14 @@ export function ConnectionForm({
   );
   async function provision(event: React.FormEvent) {
     event.preventDefault();
-    if (blocked) return;
+    if (blocked || (maintenance && confirmation !== maintenance.confirmation)) return;
     setBusy(true);
     setError("");
     try {
       const result = await api<Operation>(
-        "/api/onboarding/provision",
+        maintenance ? "/api/onboarding/maintenance" : "/api/onboarding/provision",
         post({
+          ...(maintenance ? { action: maintenance.action, approval_token: maintenance.approval_token, confirmation } : {}),
           username,
           password: password || null,
           same_sudo_password: sameSudo,
@@ -308,10 +319,14 @@ export function ConnectionForm({
       <div className="connection-intro">
         <ShieldCheck size={22} />
         <p>
-          Fabric runs on this controller. Each selected worker receives the
-          installer, a local virtual environment, and its daemon configuration.
+          {maintenance ? "Review the exact targets and removal scope, verify SSH identities, then provide credentials and typed approval." : "Fabric runs on this controller. Each selected worker receives the installer, a local virtual environment, and its daemon configuration."}
         </p>
       </div>
+      {maintenance && <div className="maintenance-plan">
+        <Notice tone="error">{maintenance.action === "uninstall" ? "Uninstall" : "Re-initialize"} {maintenance.hosts.length} node(s). This stops Optimus services and their training jobs and permanently removes local installation files, logs, caches, and the private Python environment{maintenance.action === "reinitialize" ? ", then reinstalls and enables Optimus" : ""}.</Notice>
+        <dl className="config-summary"><div><dt>Paths removed on each node</dt><dd>{maintenance.paths.join(", ")}</dd></div><div><dt>Services</dt><dd>{maintenance.services.join(", ")}</dd></div><div><dt>Repository</dt><dd>{maintenance.repository}</dd></div></dl>
+        <p>{maintenance.legacy}</p><p>Shared NFS data is preserved by unmounting first. Only OS packages recorded as installed by Optimus are removed, and shared dependencies are retained. Candidate packages: {maintenance.packages.join(", ")}.</p>
+      </div>}
       <h3>1. Verify SSH host identity</h3>
       <p className="muted">
         Compare unknown fingerprints with the Pi’s host-key fingerprint through
@@ -419,7 +434,7 @@ export function ConnectionForm({
           />
         </label>
       )}
-      <label className="field">
+      {maintenance?.action !== "uninstall" && <label className="field">
         NFS storage server
         <input
           required
@@ -428,7 +443,7 @@ export function ConnectionForm({
           onChange={(e) => setServer(e.target.value)}
           placeholder="Storage server IP or hostname"
         />
-      </label>
+      </label>}
       <p className="muted">
         Dataset and checkpoint exports must already exist. Existing active
         mounts from another source are left intact and reported as a setup
@@ -441,6 +456,7 @@ export function ConnectionForm({
         use an SSH tunnel.
       </p>
       {error && <Notice tone="error">{error}</Notice>}
+      {maintenance && <label className="field">Type {maintenance.confirmation} to approve this action<input aria-label="Maintenance approval" value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label>}
       <div className="form-actions">
         <span className="muted">
           {identities.length} selected workers · sudo required
@@ -448,16 +464,16 @@ export function ConnectionForm({
         <button
           type="submit"
           className="button primary"
-          disabled={blocked || busy}
+          disabled={blocked || busy || !!maintenance && confirmation !== maintenance.confirmation}
         >
-          {busy ? "Starting…" : "Install and configure workers"}
+          {busy ? "Starting…" : maintenance ? maintenance.action === "uninstall" ? "Approve and uninstall" : "Approve and re-initialize" : "Install and configure workers"}
         </button>
       </div>
     </form>
   );
 }
 
-function OperationProgress({
+export function OperationProgress({
   id,
   onReady,
   onRefreshCluster,
@@ -502,12 +518,11 @@ function OperationProgress({
               }
             />
             <span>
-              Successful workers are registered individually. Failed workers can
-              be selected and retried.
+              {poll.data.action === "uninstall" ? "Successfully uninstalled workers are removed from the cluster. Failed nodes retain their logs and can be retried." : "Successful workers are registered individually. Failed workers can be selected and retried."}
             </span>
           </div>
           <div className="workflow-nodes">
-            {poll.data.nodes.map(n => <NodeWorkflow key={n.ip} node={n} operationId={id} refresh={poll.refresh} />)}
+            {poll.data.nodes.map(n => <NodeWorkflow key={n.ip} node={n} action={poll.data?.action} operationId={id} refresh={poll.refresh} />)}
           </div>
         </>
       )}
@@ -515,7 +530,7 @@ function OperationProgress({
   );
 }
 
-function NodeWorkflow({ node: n, operationId, refresh }: { node: OperationNode; operationId: string; refresh: () => void }) {
+function NodeWorkflow({ node: n, operationId, refresh, action }: { node: OperationNode; operationId: string; refresh: () => void; action?: string }) {
   const [selected, setSelected] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState("");
@@ -539,7 +554,7 @@ function NodeWorkflow({ node: n, operationId, refresh }: { node: OperationNode; 
   const active = selected ?? current;
   return <article className="workflow-node">
     <div className="workflow-heading"><div><h3>{n.identity?.hostname ?? n.hostname}</h3><small>{n.ip}{n.identity ? ` · ${n.identity.architecture} · Python ${n.identity.python}` : ""}</small></div>
-      <div className="workflow-actions"><Badge status={n.status === "ready" ? "AVAILABLE" : n.status === "failed" ? "ERROR" : n.status === "cancelled" ? "CANCELLED" : n.status === "stopping" ? "STOPPING" : n.status === "running" ? "JOB_RUNNING" : "PENDING"} />
+      <div className="workflow-actions"><Badge status={n.status === "ready" ? action === "uninstall" ? "UNINSTALLED" : "AVAILABLE" : n.status === "failed" ? "ERROR" : n.status === "cancelled" ? "CANCELLED" : n.status === "stopping" ? "STOPPING" : n.status === "running" ? "JOB_RUNNING" : "PENDING"} />
         {cancellable && <button className="button danger" onClick={stop} disabled={stopping || waitingForStop} aria-label={`Stop installation on ${n.hostname}`} title="Send SIGINT (Ctrl+C) to this node's installer and cancel subsequent steps">
           {stopping || waitingForStop ? <LoaderCircle size={15} className="spin" /> : <Square size={15} />}
           {stopping || waitingForStop ? "Stopping…" : n.stop_error ? "Retry stop" : "Stop"}
@@ -551,7 +566,7 @@ function NodeWorkflow({ node: n, operationId, refresh }: { node: OperationNode; 
     {n.error && <div className="inset"><Notice tone="error"><pre className="installation-error">{n.error}</pre></Notice></div>}
     <div className="workflow-layout">
       <div className="workflow-steps" aria-label={`${n.hostname} installation steps`}>
-        {stages.map(([step, label]) => {
+        {stages.filter(([step]) => step !== "uninstall" || step in n.steps).filter(([step]) => !('uninstall' in n.steps) || step in n.steps).map(([step, label]) => {
           const state = n.steps[step] ?? "pending";
           const started = n.step_started_at?.[step];
           const ended = n.step_finished_at?.[step] ?? Date.now() / 1000;

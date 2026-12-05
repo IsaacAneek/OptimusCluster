@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from optimus.paths import DEFAULT_PATHS
 from optimus.cache.manager import CacheManager
 from optimus.cluster import OptimusConfig
 from optimus.protocol import rest
@@ -245,7 +246,7 @@ class WorkerServer:
         cluster_secret: str = "",
         max_message_size: int = DEFAULT_MAX_MESSAGE_SIZE,
         cache_dir: Optional[str] = None,
-        logs_dir: str = "./logs",
+        logs_dir: str = None,
         dataset_root: Optional[str] = None,
         checkpoint_root: Optional[str] = None,
     ):
@@ -256,24 +257,14 @@ class WorkerServer:
         self.cluster_secret = cluster_secret
         self.max_message_size = max_message_size
 
-        if cache_dir:
-            self.cache_dir = cache_dir
-        else:
-            # Check if /var/cache/optimus is accessible, otherwise use user cache
-            default_dir = "/var/cache/optimus"
-            try:
-                os.makedirs(default_dir, exist_ok=True)
-                self.cache_dir = default_dir
-            except (PermissionError, OSError):
-                self.cache_dir = os.path.expanduser("~/.cache/optimus")
-                os.makedirs(self.cache_dir, exist_ok=True)
+        self.cache_dir = cache_dir or DEFAULT_PATHS["cache"]["directory"]
 
         defaults = OptimusConfig()
         self.checkpoint_root = checkpoint_root or defaults.worker_checkpoint_root
-        self.logs_dir = logs_dir
+        self.logs_dir = logs_dir or DEFAULT_PATHS["logging"]["directory"]
         self.resource_collector = ResourceCollector(cache_dir=self.cache_dir)
         self.cache_manager = CacheManager(cache_dir=self.cache_dir)
-        self.executor = TrainingExecutor(logs_dir=self.logs_dir, dataset_root=dataset_root or defaults.dataset.worker_nfs_mount)
+        self.executor = TrainingExecutor(logs_dir=self.logs_dir, dataset_root=dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"])
 
         self.start_time = time.time()
         self.state = WorkerState.AVAILABLE

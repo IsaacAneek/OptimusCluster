@@ -3,6 +3,8 @@ Optimus DDP Launcher.
 Consumes selected_nodes.json and dispatches training jobs to assigned worker ranks over TCP.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 import json
 import logging
 import os
@@ -27,7 +29,7 @@ class DDPLauncher:
         schedule_result: ScheduleResult,
         master_addr: Optional[str] = None,
         master_port: int = 29500,
-        checkpoint_dir: str = "/srv/checkpoints",
+        checkpoint_dir: str = DEFAULT_PATHS["training"]["checkpoint_directory"],
         training_entrypoint: str = "optimus.training.worker_entry",
         training_args_json: str = "{}",
         required_ram_mb: int = 500,

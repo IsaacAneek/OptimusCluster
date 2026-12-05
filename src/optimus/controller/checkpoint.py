@@ -6,6 +6,8 @@ on shared storage, maintains latest.json pointer, and prunes older commits.
 
 from __future__ import annotations
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import asdict, dataclass
 import json
 import logging
@@ -33,7 +35,7 @@ class CheckpointManager:
 
     def __init__(
         self,
-        base_dir: str = "/srv/checkpoints",
+        base_dir: str = DEFAULT_PATHS["training"]["checkpoint_directory"],
         job_id: str = "default_job",
         max_retained: int = 3,
     ):

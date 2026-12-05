@@ -39,9 +39,19 @@ from optimus.configuration import (
 )
 from optimus.controller.communication import WorkerClient
 from optimus.cluster import OptimusConfig
+from optimus.cluster import managed_layout
 from optimus.provisioning.output import NodeOutput, redact
 
-STEPS = ("ssh", "preflight", "dependencies", "storage", "daemon", "verify", "register")
+STEPS = (
+    "ssh",
+    "preflight",
+    "repository",
+    "dependencies",
+    "storage",
+    "daemon",
+    "verify",
+    "register",
+)
 SCAN_TTL = 900
 MAX_NODES = 16
 
@@ -181,6 +191,130 @@ class ProvisioningManager:
         self.generation_report = None
         self.log_writers = {}
         self.controls = {}
+        self.approvals = {}
+
+    def _config_signature(self):
+        return hashlib.sha256(
+            json.dumps(asdict(self.get_cluster().config), sort_keys=True).encode()
+        ).hexdigest()
+
+    def plan_maintenance(self, action, hostnames):
+        from optimus.provisioning.lifecycle import safe_root, SERVICES, APT_PACKAGES
+
+        if action not in ("reinitialize", "uninstall"):
+            raise OnboardingError("Unknown maintenance action.")
+        with self.lock:
+            if self.active:
+                raise OnboardingError("Wait for the current node operation to finish.")
+            config = self.get_cluster().config
+            available = {w.hostname: w for w in config.workers if w.enabled}
+            names = hostnames or list(available)
+            if (
+                not names
+                or len(names) > MAX_NODES
+                or len(set(names)) != len(names)
+                or any(n not in available for n in names)
+            ):
+                raise OnboardingError(
+                    "Select between 1 and 16 configured worker nodes."
+                )
+            signature = self._config_signature()
+        safe_root(config.deployment.install_root, deployment=True)
+        local_ips = {i["cidr"].split("/")[0] for i in discover._local_interfaces()}
+        local_ips.add(config.network.address)
+        targets, identities = [], []
+        for name in names:
+            worker = available[name]
+            try:
+                ip = socket.gethostbyname(name)
+            except OSError:
+                ip = worker.ip_address
+            if not ip:
+                raise OnboardingError(
+                    f"Cannot resolve {name}; generate config.yaml to refresh its address."
+                )
+            if ip in local_ips or ip.startswith("127."):
+                raise OnboardingError(
+                    f"Refusing controller maintenance through the worker dashboard: {name}."
+                )
+            try:
+                key = inspect_host(ip)
+            except Exception as exc:
+                raise OnboardingError(
+                    f"{name}: SSH inspection: {type(exc).__name__}: {exc}"
+                ) from exc
+            public = dict(
+                ip=ip,
+                hostname=name,
+                fingerprint=fingerprint(key),
+                key_type=key.get_name(),
+                trust=self._trust_status(ip, key),
+                error=None,
+            )
+            with self.lock:
+                self.inspections[ip] = dict(key=key, public=public, at=time.time())
+            targets.append(dict(ip=ip, hostname=name, selectable=True))
+            identities.append(public)
+        token = secrets.token_urlsafe(24)
+        phrase = (
+            f'{action.upper()} {len(targets)} NODE{"S" if len(targets) != 1 else ""}'
+        )
+        root = config.deployment.install_root
+        public = dict(
+            approval_token=token,
+            action=action,
+            confirmation=phrase,
+            hosts=identities,
+            root=root,
+            repository=config.repository_directory,
+            services=sorted(
+                set(SERVICES) | {Path(config.deployment.service_unit).name}
+            ),
+            paths=[root, config.deployment.worker_config],
+            legacy="Also removes service-referenced ~<SSH user>/OptimusDL, ~/OptimusCluster or ~/optimus clones; recorded /var/cache/optimus or /var/log/optimus directories; and proven ~/.cache/optimus caches. Legacy global optimus packages are removed only when their metadata points to these owned source paths.",
+            packages=list(APT_PACKAGES),
+            storage_server=config.dataset.nfs_server,
+            expires_at=time.time() + 600,
+        )
+        with self.lock:
+            self.approvals = {
+                k: v
+                for k, v in self.approvals.items()
+                if v["public"]["expires_at"] > time.time()
+            }
+            self.approvals[token] = dict(
+                public=public, targets=targets, signature=signature
+            )
+        return public
+
+    def start_maintenance(self, request):
+        with self.lock:
+            approval = self.approvals.get(request.approval_token)
+            if not approval or approval["public"]["expires_at"] <= time.time():
+                raise OnboardingError(
+                    "Approval expired; review a new maintenance plan."
+                )
+            public = approval["public"]
+            if (
+                request.action != public["action"]
+                or request.confirmation != public["confirmation"]
+            ):
+                raise OnboardingError(
+                    "Explicit typed approval of this maintenance plan is required."
+                )
+            if self._config_signature() != approval["signature"]:
+                raise OnboardingError(
+                    "Configuration changed; review a new maintenance plan."
+                )
+            if len(request.nodes) != len(approval["targets"]) or {
+                n.ip for n in request.nodes
+            } != {n["ip"] for n in approval["targets"]}:
+                raise OnboardingError(
+                    "Approved target nodes do not match this request."
+                )
+            result = self.start(request, approved_plan=approval)
+            self.approvals.pop(request.approval_token, None)
+            return result
 
     def snapshot(self):
         with self.lock:
@@ -199,6 +333,14 @@ class ProvisioningManager:
                     None,
                 ),
                 "last_operation": next(reversed(self.operations), None),
+                "last_maintenance_operation": next(
+                    (
+                        k
+                        for k, v in reversed(self.operations.items())
+                        if v.get("action") in ("reinitialize", "uninstall")
+                    ),
+                    None,
+                ),
             }
 
     def scan(self):
@@ -322,8 +464,15 @@ class ProvisioningManager:
         with ThreadPoolExecutor(max_workers=4) as pool:
             return {"hosts": list(pool.map(one, selected))}
 
-    def start(self, request):
-        selected = self.selected([n.ip for n in request.nodes])
+    def start(self, request, approved_plan=None):
+        action = getattr(request, "action", "install")
+        if action != "install" and approved_plan is None:
+            raise OnboardingError("Maintenance requires an approved plan.")
+        selected = (
+            copy.deepcopy(approved_plan["targets"])
+            if approved_plan
+            else self.selected([n.ip for n in request.nodes])
+        )
         by_ip = {n.ip: n for n in request.nodes}
         with self.lock:
             if self.active:
@@ -357,12 +506,24 @@ class ProvisioningManager:
                 "id": operation_id,
                 "status": "running",
                 "started_at": time.time(),
+                "action": action,
                 "nodes": [
                     dict(
                         ip=h["ip"],
                         hostname=h["hostname"],
                         status="pending",
-                        steps={s: "pending" for s in STEPS},
+                        steps={
+                            s: "pending"
+                            for s in (
+                                ("ssh", "preflight", "uninstall", "register")
+                                if action == "uninstall"
+                                else (
+                                    (STEPS[:2] + ("uninstall",) + STEPS[2:])
+                                    if action == "reinitialize"
+                                    else STEPS
+                                )
+                            )
+                        },
                         error=None,
                         log_text="",
                         log_truncated=False,
@@ -539,12 +700,17 @@ class ProvisioningManager:
     def _run(self, operation_id, request, keys):
         try:
             cluster = self.get_cluster()
+            action = getattr(request, "action", "install")
             server = (
                 request.storage_server
                 or cluster.config.dataset.nfs_server
                 or self.local_ip
             )
-            if not server or not re.fullmatch(r"[A-Za-z0-9_.-]+", server):
+            if action == "uninstall":
+                server = cluster.config.dataset.nfs_server
+            if action != "uninstall" and (
+                not server or not re.fullmatch(r"[A-Za-z0-9_.-]+", server)
+            ):
                 raise OnboardingError("A valid NFS storage server is required.")
             with self.lock:
 
@@ -553,12 +719,21 @@ class ProvisioningManager:
                         "secret"
                     ] or secrets.token_urlsafe(24)
                     data["dataset"]["nfs_server"] = server
+                    for section, values in managed_layout(
+                        data["deployment"]["install_root"]
+                    ).items():
+                        data[section].update(values)
 
-                update_data(cluster.config_path, prepare)
-                cluster.reload_workers(cluster.config_path)
+                if action != "uninstall":
+                    update_data(cluster.config_path, prepare)
+                    cluster.reload_workers(cluster.config_path)
                 config = self._worker_config(server)
-            torch_version = version("torch").split("+")[0]
-            vision_version = version("torchvision").split("+")[0]
+            torch_version = (
+                version("torch").split("+")[0] if action != "uninstall" else ""
+            )
+            vision_version = (
+                version("torchvision").split("+")[0] if action != "uninstall" else ""
+            )
             with tempfile.TemporaryDirectory(prefix="optimus-onboard-") as temporary:
                 bundle = Path(temporary) / "worker.tar.gz"
                 build_bundle(bundle)
@@ -642,6 +817,7 @@ class ProvisioningManager:
         connection = None
         remote = None
         step = "ssh"
+        action = getattr(request, "action", "install")
         password = request.password.get_secret_value() if request.password else ""
         sudo_password = (
             password
@@ -708,6 +884,28 @@ class ProvisioningManager:
             self._step(operation_id, node.ip, step, "running")
             result = execute("run", PREFLIGHT, timeout=30)
             identity = json.loads(result.stdout.strip())
+            if action != "install":
+                expected = next(
+                    n["hostname"]
+                    for n in self.operations[operation_id]["nodes"]
+                    if n["ip"] == node.ip
+                )
+                if (
+                    expected != node.ip
+                    and identity["hostname"].rstrip(".").split(".")[0].lower()
+                    != expected.rstrip(".").split(".")[0].lower()
+                ):
+                    raise OnboardingError(
+                        f'Approved node {expected} reports SSH hostname {identity["hostname"]}; refusing destructive maintenance on a different identity.'
+                    )
+            if (
+                action != "install"
+                and identity["hostname"].split(".")[0]
+                == socket.gethostname().split(".")[0]
+            ):
+                raise OnboardingError(
+                    "Refusing to uninstall/reinitialize the controller through the worker API."
+                )
             with self.lock:
                 others = [
                     n.get("identity", {}).get("hostname")
@@ -732,7 +930,7 @@ class ProvisioningManager:
                 warn=True,
                 timeout=10,
             )
-            if running.ok:
+            if running.ok and action == "install":
                 raise OnboardingError(
                     "Training is active on this node. Stop its job before provisioning."
                 )
@@ -766,7 +964,38 @@ class ProvisioningManager:
             was_active = bool(previous.ok)
             username = node.username or request.username
             installer = f'bash {shlex.quote(remote+"/src/optimus/provisioning/installer.sh")} --source {shlex.quote(remote)} --config {shlex.quote(remote+"/worker.yaml")} --user {shlex.quote(username)} --torch-version {shlex.quote(torch_version)} --vision-version {shlex.quote(vision_version)}'
-            for step in ("dependencies", "storage", "daemon"):
+            if action != "install":
+                step = "uninstall"
+                self._step(operation_id, node.ip, step, "running")
+                execute(
+                    "sudo",
+                    self._interrupt_command(remote, "run")
+                    + " -- "
+                    + installer
+                    + " --stage "
+                    + action,
+                    timeout=1800,
+                )
+                self._step(operation_id, node.ip, step, "completed")
+                was_active = (
+                    False  # The approved cleanup removed the previous installation.
+                )
+                if action == "uninstall":
+                    step = "register"
+                    self._step(operation_id, node.ip, step, "running")
+                    with self.lock:
+                        self._check_cancel(operation_id, node.ip)
+                        self._unregister(node.ip, identity["hostname"], operation_id)
+                        self._step(
+                            operation_id,
+                            node.ip,
+                            step,
+                            "completed",
+                            status="ready",
+                            error=None,
+                        )
+                    return
+            for step in ("repository", "dependencies", "storage", "daemon"):
                 self._step(operation_id, node.ip, step, "running")
                 execute(
                     "sudo",
@@ -832,7 +1061,7 @@ class ProvisioningManager:
             if cancelled:
                 message = "[stop] Installation cancelled; no further steps will run on this node."
             self._append_log(operation_id, node.ip, message + "\n")
-            if was_active and step in ("dependencies", "storage"):
+            if was_active and step in ("dependencies", "repository", "storage"):
                 try:
                     self._append_log(
                         operation_id,
@@ -883,6 +1112,25 @@ class ProvisioningManager:
                     except Exception:
                         pass
                 connection.close()
+
+    def _unregister(self, ip, hostname, operation_id):
+        cluster = self.get_cluster()
+        original = next(
+            n["hostname"]
+            for n in self.operations[operation_id]["nodes"]
+            if n["ip"] == ip
+        )
+        names = {ip, hostname, hostname + ".local", original}
+
+        def remove(data):
+            data["workers"] = [
+                w
+                for w in data["workers"]
+                if w["hostname"] not in names and w.get("ip_address") != ip
+            ]
+
+        update_data(cluster.config_path, remove)
+        cluster.reload_workers(cluster.config_path)
 
     def _verify(self, ip, config, torch_version, vision_version, cancel_check=None):
         client = WorkerClient(

@@ -55,7 +55,7 @@ class OptimusDaemon:
             dataset_root=(config.dataset.worker_nfs_mount if config else OptimusConfig().dataset.worker_nfs_mount),
             checkpoint_root=(config.worker_checkpoint_root if config else OptimusConfig().worker_checkpoint_root),
             cache_dir=(
-                config.cache.directory if config else "/var/cache/optimus"
+                config.cache.directory if config else OptimusConfig().cache.directory
             ),
         )
         self.server.on_shutdown = self._request_exit

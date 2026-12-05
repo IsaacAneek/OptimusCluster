@@ -4,6 +4,8 @@ Implements the unified locality-aware weighted scheduling algorithm used by both
 the Python SDK and the Web Dashboard. Generates selected_nodes.json atomically.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 from dataclasses import asdict, dataclass, field
 import json
 import logging
@@ -56,12 +58,11 @@ class Scheduler:
         self,
         probe_manager: ProbeManager,
         cache_coordinator: ClusterCacheCoordinator,
-        runs_dir: str = "./runs",
+        runs_dir: str = DEFAULT_PATHS["scheduler"]["output_directory"],
     ):
         self.probe_manager = probe_manager
         self.cache_coordinator = cache_coordinator
         self.runs_dir = os.path.abspath(runs_dir)
-        os.makedirs(self.runs_dir, exist_ok=True)
 
     def schedule(
         self,

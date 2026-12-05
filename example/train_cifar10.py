@@ -7,6 +7,8 @@ using the Optimus SDK and PyTorch DDP over Gloo.
 Automatically checks for and downloads CIFAR-10 if not present locally.
 """
 
+from optimus.configuration import read_data
+
 import argparse
 import os
 import sys
@@ -25,13 +27,14 @@ FASTAI_CIFAR10_URL = "https://s3.amazonaws.com/fast-ai-imageclas/cifar10.tgz"
 
 
 def ensure_cifar10_dataset(
-    output_dir: str = "/srv/datasets/cifar10/v1",
+    output_dir: str = None,
     samples_per_class: int = 100,
 ) -> str:
     """
     Ensures CIFAR-10 dataset is downloaded and structured into class subdirectories.
     If not already populated, streams the archive from the FastAI S3 mirror.
     """
+    output_dir = output_dir or os.path.join(read_data()["dataset"]["controller_storage"], "cifar10", "v1")
     os.makedirs(output_dir, exist_ok=True)
 
     # Check if dataset already has images
@@ -101,7 +104,7 @@ def main():
     args = parser.parse_args()
 
     # 1. Ensure CIFAR-10 dataset is present on the controller's authoritative storage
-    dataset_path = "/srv/datasets/cifar10/v1"
+    dataset_path = os.path.join(read_data(args.config)["dataset"]["controller_storage"], "cifar10", "v1")
     ensure_cifar10_dataset(output_dir=dataset_path, samples_per_class=args.samples_per_class)
 
     # 2. Connect to the Optimus cluster controller

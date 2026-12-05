@@ -125,7 +125,6 @@ class Optimus:
         self.probe_manager.failure_threshold = self.config.communication.failure_threshold
         self.dataset_manager.storage_root = os.path.abspath(self.config.dataset.controller_storage)
         runs_dir = os.path.abspath(self.config.scheduler.output_directory)
-        os.makedirs(runs_dir, exist_ok=True)
         self.scheduler.runs_dir = runs_dir
         self.job_manager.runs_dir = runs_dir
         self.job_manager.checkpoint_base_dir = self.config.training.checkpoint_directory

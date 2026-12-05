@@ -5,6 +5,8 @@ Initializes Gloo process group, runs epoch batches, synchronizes gradients,
 and allows Rank 0 to write atomic checkpoints.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 import argparse
 import inspect
 import json
@@ -113,9 +115,9 @@ def run_training():
     job_id = os.environ.get("OPTIMUS_JOB_ID", "default_job")
     dataset_id = os.environ.get("OPTIMUS_DATASET_ID", "default_dataset")
     dataset_version = os.environ.get("OPTIMUS_DATASET_VERSION", "v1")
-    checkpoint_dir = os.environ.get("OPTIMUS_CHECKPOINT_DIR", "/srv/checkpoints")
+    checkpoint_dir = os.environ.get("OPTIMUS_CHECKPOINT_DIR", DEFAULT_PATHS["training"]["checkpoint_directory"])
     resume_path = os.environ.get("OPTIMUS_RESUME_CHECKPOINT")
-    logs_dir = os.environ.get("OPTIMUS_LOGS_DIR", training_args.get("logs_dir", "./logs"))
+    logs_dir = os.environ.get("OPTIMUS_LOGS_DIR", training_args.get("logs_dir", DEFAULT_PATHS["logging"]["directory"]))
 
     logger = get_logger(rank)
     logger.info(f"Starting worker training process for job '{job_id}' (World size: {world_size})")
@@ -147,10 +149,9 @@ def run_training():
     allow_synthetic = bool(training_args.get("allow_synthetic_data", False))
     candidates = [
         os.path.join(
-            os.environ.get("OPTIMUS_DATASET_ROOT", "/mnt/nfs-origin"),
+            os.environ.get("OPTIMUS_DATASET_ROOT", DEFAULT_PATHS["dataset"]["worker_nfs_mount"]),
             dataset_id, dataset_version,
         ),
-        f"/srv/datasets/{dataset_id}/{dataset_version}",
     ]
     dataset_dir = next((c for c in candidates if os.path.isdir(c)), None)
     if dataset_dir is None and not allow_synthetic:

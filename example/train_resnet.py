@@ -34,9 +34,9 @@ def main():
     print(cluster.probe())
     print("--------------------------------------\n")
 
-    # 2. Define dataset (stored on controller, exported via NFS, cached via FUSE)
+    # 2. Define dataset (stored on controller, exported via NFS)
     dataset = Dataset(
-        source="/srv/datasets/animals/v1",
+        source=os.path.join(cluster.config.dataset.controller_storage, "animals", "v1"),
         dataset_id="animals",
         version="v1",
     )

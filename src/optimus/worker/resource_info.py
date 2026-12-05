@@ -4,6 +4,8 @@ Collects essential hardware telemetry: CPU utilization, RAM, cache disk space,
 and CPU temperature following the 80/20 principle.
 """
 
+from optimus.paths import DEFAULT_PATHS
+
 import glob
 import logging
 import os
@@ -22,8 +24,8 @@ logger = logging.getLogger("optimus.worker.resource_info")
 class ResourceCollector:
     """Collects essential system resource metrics for scheduling."""
 
-    def __init__(self, cache_dir: str = "/var/cache/optimus"):
-        self.cache_dir = cache_dir
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = cache_dir or DEFAULT_PATHS["cache"]["directory"]
         # Prime psutil cpu_percent so consecutive calls return non-blocking diffs
         psutil.cpu_percent(interval=None)
 

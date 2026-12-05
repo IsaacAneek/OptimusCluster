@@ -49,8 +49,13 @@ Two roles: the **controller** (your workstation, where your script runs) and **w
 ```bash
 # 1. controller: install
 sudo apt-get install -y iproute2 nmap avahi-utils nfs-kernel-server python3-pip python3-venv
-git clone https://github.com/IsaacAneek/OptimusCluster.git OptimusDL && cd OptimusDL
-python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+sudo install -d -m 0755 -o "$USER" -g "$(id -gn)" /opt/optimus
+git clone https://github.com/ISaacaneek/OptimusCluster.git /opt/optimus/repo
+cd /opt/optimus/repo
+python3 -m venv /opt/optimus/venv
+source /opt/optimus/venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -e .
 
 # 2. controller: open the onboarding dashboard (see "Install workers")
 optimus dashboard
@@ -84,10 +89,10 @@ Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
 Install as in the quick start, then create and export the shared folders (use your own subnet):
 
 ```bash
-sudo mkdir -p /srv/datasets /srv/checkpoints /var/cache/optimus
-sudo chown -R $USER:$USER /srv/datasets /srv/checkpoints /var/cache/optimus
-echo '/srv/datasets    <your-subnet>(ro,sync,no_subtree_check,no_root_squash)
-/srv/checkpoints <your-subnet>(rw,sync,no_subtree_check,no_root_squash)' | sudo tee -a /etc/exports
+sudo mkdir -p /opt/optimus/datasets /opt/optimus/checkpoints /opt/optimus/cache /opt/optimus/logs /opt/optimus/runs
+sudo chown -R $USER:$USER /opt/optimus/datasets /opt/optimus/checkpoints /opt/optimus/cache /opt/optimus/logs /opt/optimus/runs
+echo '/opt/optimus/datasets    <your-subnet>(ro,sync,no_subtree_check,no_root_squash)
+/opt/optimus/checkpoints <your-subnet>(rw,sync,no_subtree_check,no_root_squash)' | sudo tee -a /etc/exports
 sudo exportfs -ra && sudo systemctl restart nfs-kernel-server
 ```
 
@@ -104,7 +109,7 @@ Each worker workflow has a **Stop** button. It sends SIGINT (Ctrl+C) over a sepa
 3. Install/update Optimus on the controller with `pip install -e .` (includes Fabric). Start the dashboard on **localhost**, then click the highlighted **Generate config.yaml** button. Open **LAN discovery** to see the candidates; **Scan LAN** can refresh them independently. SSH candidates and existing daemons are listed separately; scanning does not enroll candidates or rewrite the worker list.
 4. Select the intended Pis and choose **Configure selected**. Compare unknown SHA-256 SSH host fingerprints through a trusted channel and accept each intended host. Changed host keys block provisioning until you verify the machine and correct its known-host entry.
 5. Enter a shared SSH username/password, optional per-node username overrides, and a separate sudo password if necessary. Leave the SSH password empty to use your SSH agent/default local keys. Provisioning requires the localhost dashboard on this PC, or a localhost connection through an SSH tunnel; the LAN-facing dashboard cannot invoke SSH installation. Passwords stay in controller memory for the operation, are cleared from the form after submission, and are excluded from progress, logs, and configuration.
-6. Confirm the NFS storage server and start setup. Per-node workflows show **SSH → preflight → dependencies → storage → daemon → verification → registration**, with a spinning active step, elapsed times, live stdout/stderr, and exact command errors. Select a step or **All output**, pause/follow the console, or download the installation log. Existing training processes block reinstallation.
+6. Confirm the NFS storage server and start setup. Per-node workflows show **SSH → preflight → repository sync → dependencies → storage → daemon → verification → registration**, with a spinning active step, elapsed times, live stdout/stderr, and exact command errors. Select a step or **All output**, pause/follow the console, or download the installation log. Existing training processes block reinstallation.
 7. Successful workers are merged into `config.yaml` individually and appear in cluster views. Failed workers retain their failed step and a diagnostic; select them again to retry with fresh credentials. Installation continues while navigating between views, but restarting the controller interrupts it. The MVP uses one controller process (`uvicorn` without multiple `--workers`).
 
 Unknown host keys are remembered **after successful SSH authentication** in controller-local `.optimus/known_hosts`; existing `~/.ssh/known_hosts` entries are also checked. Credentials are never stored there. Candidate scans/fingerprint inspections expire after 15 minutes. At most 16 nodes may be selected per operation; at most three install concurrently.
@@ -121,9 +126,19 @@ sudo bash deploy/install.sh --config config.yaml --user pi \
   --vision-version <controller-torchvision-release>
 ```
 
-The wrapper supplies the source directory; the packaged installer is `src/optimus/provisioning/installer.sh`. It requires explicit versions and a worker-appropriate configuration. Do not pass a workstation-specific mount directory as the worker checkpoint path; use `training.worker_checkpoint_directory` for the dashboard workflow when controller and worker paths differ. Manual installation can run `--stage dependencies`, `--stage storage`, or `--stage daemon` in that order; the default runs all stages. There is no dry-run mode for the provisioning installer.
+The wrapper supplies the source directory; the packaged installer is `src/optimus/provisioning/installer.sh`. It requires explicit versions and a worker-appropriate configuration. Do not pass a workstation-specific mount directory as the worker checkpoint path; use `training.worker_checkpoint_directory` for the dashboard workflow when controller and worker paths differ. Manual installation can run `--stage repository`, `--stage dependencies`, `--stage storage`, or `--stage daemon` in that order; the default runs all stages. There is no dry-run mode for the provisioning installer.
 
 Verification checks the authenticated REST API, resource reporting, torch/torchvision versions, required mounts, local Gloo availability, and SSH connectivity between selected workers. It does not run a distributed training benchmark or prove that every Gloo traffic port is allowed by the network.
+
+### Canonical deployment directory and node maintenance
+
+`deployment.install_root` defaults to `/opt/optimus`. Git checkout (`repo`), virtual environment (`venv`), training code (`code`), dataset mount/export (`datasets`), checkpoint mount/export (`checkpoints`), cache (`cache`), logs (`logs`) and run artifacts (`runs`) derive from that root on every node. Configuration and service units retain their OS locations, `/etc/optimus/config.yaml` and `/etc/systemd/system/optimusd.service`. There is no silent cache fallback to another directory. **Generate config.yaml** normalizes these paths; it does not move existing datasets/checkpoints or change active mounts. Prepare the controller's NFS exports at the new paths before re-initializing workers. Existing developer checkouts are not automatically moved; the quick-start clone uses the canonical path.
+
+The repository step uses `deployment.repository_url` and `deployment.repository_ref` (default: this repository, `main`). It clones into `<install_root>/repo` when missing, otherwise fetches and fast-forwards that checkout. A wrong origin, local modifications that conflict with updates, or divergent history produces a specific error rather than resetting user edits. If the Git remote cannot be reached, fetching is skipped. An existing checkout is retained; if none exists, the controller's source bundle is placed at the canonical path as a marked offline snapshot. A later online install replaces that snapshot with a checkout. Offline Git fallback does not supply missing apt/PyTorch packages; dependency installation still needs repositories or usable local packages.
+
+The **Nodes** tab supports checkboxes and per-node **Re-initialize Node** / **Uninstall Node** actions. With no selection, bulk actions target all configured enabled workers; otherwise they target the selected workers. Before execution the dashboard shows the exact targets, root/config paths, services and package ownership policy, inspects SSH fingerprints, and requires a typed phrase such as `REINITIALIZE 2 NODES`. Approval tokens expire after ten minutes, are single-use, and become invalid if the configuration changes. Maintenance endpoints require localhost and same-origin access.
+
+Re-initialization stops services and their training children, unmounts managed NFS clients, removes the old local installation, reinstalls dependencies and the checkout, configures storage, and re-enables/verifies the daemon. Uninstall disables Optimus units, removes managed fstab entries, configuration, checkout/venv/cache/log directories, and removes the worker from the controller only after cleanup succeeds. Legacy clones are removed only when an Optimus service references them; legacy global `optimus` distributions are removed only when their installation metadata points to an owned source directory. Private-venv Python packages are deleted with the venv. Only apt packages recorded as installed by Optimus are candidates for removal; removal is skipped if apt would remove unrelated packages. Shared Python/SSH/systemd packages are retained. Busy mounts, active exports from the installation root, unrelated directories and unexpected node identities block deletion. Node maintenance never deletes data through a mounted NFS share. Progress, exact errors and per-node Stop/SIGINT controls use the same installation console.
 
 ### One canonical `config.yaml`
 
@@ -182,7 +197,7 @@ From the repository root on the controller:
 python example/train_cifar10.py --epochs 3 --workers 2
 ```
 
-It downloads a CIFAR-10 sample into `/srv/datasets/cifar10/v1`, trains a small ConvNet across your Pis and loads the trained weights back. Other examples:
+It downloads a CIFAR-10 sample into `/opt/optimus/datasets/cifar10/v1`, trains a small ConvNet across your Pis and loads the trained weights back. Other examples:
 
 | Script | What it shows |
 |---|---|
@@ -210,7 +225,7 @@ def build_dataset(data_dir):            # data_dir = this worker's copy of the d
     return ImageFolder(data_dir, transform=tf)
 ```
 
-**2. Put your data** in `/srv/datasets/<name>/<version>/`, as one folder per class for `ImageFolder`.
+**2. Put your data** in `/opt/optimus/datasets/<name>/<version>/`, as one folder per class for `ImageFolder`.
 
 **3. Write the script:**
 
@@ -222,7 +237,7 @@ from mylab.models import build_model
 cluster = Optimus(config="config.yaml")
 print(cluster.probe())                               # live worker telemetry
 
-dataset = Dataset(source="/srv/datasets/mydata/v1", dataset_id="mydata", version="v1")
+dataset = Dataset(source="/opt/optimus/datasets/mydata/v1", dataset_id="mydata", version="v1")
 
 trainer = Trainer(
     cluster=cluster,
@@ -262,7 +277,7 @@ Optimizers or losses Optimus cannot recreate on a worker (custom subclasses, fun
 
 - `runs/<job_id>/final_model.pt`: final weights.
 - `runs/<job_id>/training_metrics.json`, `config.json`, `selected_nodes.json`.
-- Checkpoints in `/srv/checkpoints/<job_id>/`.
+- Checkpoints in `/opt/optimus/checkpoints/<job_id>/`.
 - Per-rank logs on each Pi in `logs/<job_id>_rank<N>.log`. If a rank fails, the tail of its log is included in the error you see.
 
 ---
@@ -323,7 +338,7 @@ score = 0.50 * locality + 0.20 * ram + 0.15 * cpu + 0.10 * disk + 0.05 * thermal
 
 **Gloo DDP.** Workers use PyTorch `DistributedDataParallel` on the CPU Gloo backend. Optimus finds each node's real LAN interface and address, which avoids the Debian `127.0.1.1` loopback trap that breaks multi-node rendezvous.
 
-**Atomic checkpoints.** After each epoch rank 0 writes `/srv/checkpoints/<job>/checkpoint-<epoch>/` (`model.pt`, `optimizer.pt`, `rng.pt`, `metadata.json`) to a temporary directory, flushes it, and renames it into place. `latest.json` is updated atomically and only the newest 3 checkpoints are kept.
+**Atomic checkpoints.** After each epoch rank 0 writes `/opt/optimus/checkpoints/<job>/checkpoint-<epoch>/` (`model.pt`, `optimizer.pt`, `rng.pt`, `metadata.json`) to a temporary directory, flushes it, and renames it into place. `latest.json` is updated atomically and only the newest 3 checkpoints are kept.
 
 **Fail-stop recovery.**
 
@@ -334,13 +349,13 @@ score = 0.50 * locality + 0.20 * ram + 0.15 * cpu + 0.10 * disk + 0.05 * thermal
 
 **Non-retryable errors.** A missing dataset, a bad factory path or a failed import stops the job at once, with the worker's traceback, rather than burning every restart.
 
-**No silent fake data.** If a worker cannot find the dataset under `/mnt/nfs-origin/<id>/<version>` or `/srv/datasets/<id>/<version>`, it raises `DatasetUnavailableError` and lists the paths it tried.
+**No silent fake data.** If a worker cannot find the dataset under its configured `/opt/optimus/datasets/<id>/<version>`, it raises `DatasetUnavailableError` and lists the paths it tried.
 
 ---
 
 ## Dataset caching
 
-Datasets are immutable, versioned folders on the controller. `Dataset(...)` produces a manifest of every file's path, size and SHA-256. Workers read the data through the NFS mount. A pure-Python cache engine (`cache/manager.py`) is available for staged reads: it takes `fcntl.flock` locks, streams files in 64 KiB chunks, verifies SHA-256 while streaming, and commits atomically into `/var/cache/optimus`. A SQLite database in WAL mode (`cache/registry.py`) tracks what each node holds, and the scheduler uses that for locality scoring.
+Datasets are immutable, versioned folders on the controller. `Dataset(...)` produces a manifest of every file's path, size and SHA-256. Workers read the data through the NFS mount. A pure-Python cache engine (`cache/manager.py`) is available for staged reads: it takes `fcntl.flock` locks, streams files in 64 KiB chunks, verifies SHA-256 while streaming, and commits atomically into `/opt/optimus/cache`. A SQLite database in WAL mode (`cache/registry.py`) tracks what each node holds, and the scheduler uses that for locality scoring.
 
 ---
 

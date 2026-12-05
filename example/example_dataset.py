@@ -3,6 +3,8 @@ Example Dataset Generator for Optimus.
 Creates a structured sample image/tensor classification dataset with category subfolders.
 """
 
+from optimus.configuration import read_data
+
 import argparse
 import os
 import torch
@@ -11,11 +13,12 @@ from PIL import Image
 
 
 def generate_synthetic_dataset(
-    output_dir: str = "/srv/datasets/animals/v1",
+    output_dir: str = None,
     num_classes: int = 2,
     images_per_class: int = 50,
     image_size: int = 64,
 ):
+    output_dir = output_dir or os.path.join(read_data()["dataset"]["controller_storage"], "animals", "v1")
     os.makedirs(output_dir, exist_ok=True)
     classes = ["cat", "dog", "bird", "fish"][:num_classes]
 
@@ -41,7 +44,7 @@ def generate_synthetic_dataset(
 
 def main():
     parser = argparse.ArgumentParser(description="Optimus Synthetic Dataset Generator")
-    parser.add_argument("--output", type=str, default="/srv/datasets/animals/v1", help="Output directory")
+    parser.add_argument("--output", type=str, default=None, help="Output directory")
     parser.add_argument("--images-per-class", type=int, default=50, help="Images per class")
     args = parser.parse_args()
 

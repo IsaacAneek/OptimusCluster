@@ -272,7 +272,7 @@ def test_worker_missing_dataset_fails_loudly(tmp_path):
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0
     assert "DatasetUnavailableError" in out
-    assert "/mnt/nfs-origin/optimus-test-no-such-dataset/v0" in out
+    assert "/opt/optimus/datasets/optimus-test-no-such-dataset/v0" in out
     assert "Training completed successfully" not in out
 
 

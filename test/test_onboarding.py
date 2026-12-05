@@ -89,7 +89,9 @@ def test_scan_discovers_fresh_ssh_nodes_without_registering(setup, monkeypatch):
         module.discover, "scan_port", lambda *args: ["10.0.0.1", "10.0.0.2"]
     )
     monkeypatch.setattr(
-        module.discover, "_local_interfaces", lambda: [{"iface": "eth0", "cidr": "10.0.0.1/24"}]
+        module.discover,
+        "_local_interfaces",
+        lambda: [{"iface": "eth0", "cidr": "10.0.0.1/24"}],
     )
     data = manager.scan()
     assert next(h for h in data["hosts"] if h["ip"] == "10.0.0.2")["selectable"]
@@ -221,33 +223,147 @@ def test_storage_failure_never_registers_and_is_retryable(setup, key, monkeypatc
     assert retried["status"] == "completed"
 
 
-def test_dependency_failure_exposes_exact_error_redacts_and_recovers(setup, key, monkeypatch):
+def prepare_maintenance(manager, cluster, key, monkeypatch, action="uninstall"):
+    from optimus.cluster import WorkerNodeConfig
+    from optimus.dashboard.onboarding import MaintenanceRequest
+
+    cluster.config.workers = [
+        WorkerNodeConfig(hostname="pi02.local", ip_address="10.0.0.2")
+    ]
+    Path(cluster.config_path).write_text(yaml.safe_dump(asdict(cluster.config)))
+    monkeypatch.setattr(
+        module.discover, "_local_interfaces", lambda: [dict(cidr="10.0.0.1/24")]
+    )
+    monkeypatch.setattr(module.socket, "gethostbyname", lambda name: "10.0.0.2")
+    monkeypatch.setattr(module, "inspect_host", lambda ip: key)
+    plan = manager.plan_maintenance(action, [])
+    body = MaintenanceRequest(
+        **request(key).model_dump(),
+        action=action,
+        approval_token=plan["approval_token"],
+        confirmation=plan["confirmation"],
+    )
+    return plan, body
+
+
+def test_maintenance_requires_exact_one_time_approval(setup, key, monkeypatch):
+    manager, cluster = setup
+    plan, body = prepare_maintenance(manager, cluster, key, monkeypatch)
+    manager.connection_factory = Mock()
+    body.confirmation = "yes"
+    with pytest.raises(OnboardingError, match="typed approval"):
+        manager.start_maintenance(body)
+    manager.connection_factory.assert_not_called()
+    body.confirmation = plan["confirmation"]
+    body.nodes[0].ip = "10.0.0.3"
+    with pytest.raises(OnboardingError, match="target nodes"):
+        manager.start_maintenance(body)
+    manager.connection_factory.assert_not_called()
+    body.nodes[0].ip = "10.0.0.2"
+    cluster.config.deployment.install_root = "/opt/another-optimus"
+    with pytest.raises(OnboardingError, match="Configuration changed"):
+        manager.start_maintenance(body)
+
+
+def test_uninstall_removes_worker_registration_only_after_cleanup(
+    setup, key, monkeypatch
+):
+    manager, cluster = setup
+    _, body = prepare_maintenance(manager, cluster, key, monkeypatch)
+    connection = fake_connection(key)
+    manager.connection_factory = Mock(return_value=connection)
+    monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
+    manager._verify = Mock()
+    result = manager.start_maintenance(body)
+    deadline = time.time() + 3
+    while manager.active and time.time() < deadline:
+        time.sleep(0.01)
+    assert not manager.active
+    operation = manager.operation(result["id"])
+    assert operation["status"] == "completed"
+    assert operation["action"] == "uninstall"
+    assert not cluster.config.workers
+    commands = [c.args[0] for c in connection.sudo.call_args_list]
+    assert any("--stage uninstall" in c for c in commands)
+    assert not any("--stage dependencies" in c for c in commands)
+    manager._verify.assert_not_called()
+    with pytest.raises(OnboardingError, match="expired"):
+        manager.start_maintenance(body)
+
+
+def test_reinitialize_runs_cleanup_then_complete_install(setup, key, monkeypatch):
+    manager, cluster = setup
+    _, body = prepare_maintenance(
+        manager, cluster, key, monkeypatch, action="reinitialize"
+    )
+    connection = fake_connection(key)
+    manager.connection_factory = Mock(return_value=connection)
+    monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
+    manager._verify = Mock()
+    result = manager.start_maintenance(body)
+    deadline = time.time() + 3
+    while manager.active and time.time() < deadline:
+        time.sleep(0.01)
+    assert not manager.active
+    operation = manager.operation(result["id"])
+    assert operation["status"] == "completed"
+    assert all(s == "completed" for s in operation["nodes"][0]["steps"].values())
+    commands = [c.args[0] for c in connection.sudo.call_args_list]
+    stages = [
+        next(
+            stage
+            for stage in (
+                "reinitialize",
+                "dependencies",
+                "repository",
+                "storage",
+                "daemon",
+            )
+            if "--stage " + stage in c
+        )
+        for c in commands
+        if "--stage " in c
+    ]
+    assert stages == ["reinitialize", "repository", "dependencies", "storage", "daemon"]
+
+
+def test_dependency_failure_exposes_exact_error_redacts_and_recovers(
+    setup, key, monkeypatch
+):
     manager, _ = setup
     data, connection, _ = run_operation(manager, key, monkeypatch, fail="dependencies")
     node = data["nodes"][0]
     assert "RuntimeError: unexpected failure" in node["error"]
     assert "[redacted]" in node["error"]
     assert "Dependency installation failed. Check" not in node["error"]
-    assert any(c.args[0] == "systemctl start optimusd.service" for c in connection.sudo.call_args_list)
+    assert any(
+        c.args[0] == "systemctl start optimusd.service"
+        for c in connection.sudo.call_args_list
+    )
     recorded = manager.log_path(data["id"], node["ip"]).read_text()
     assert "unexpected failure" in recorded
     assert "login-password" not in recorded and "cluster-secret" not in recorded
 
 
-def test_package_output_is_visible_before_remote_command_finishes(setup, key, monkeypatch):
+def test_package_output_is_visible_before_remote_command_finishes(
+    setup, key, monkeypatch
+):
     import threading
+
     manager, _ = setup
     inspect(manager, key, monkeypatch)
     connection = fake_connection(key)
     running, finish = threading.Event(), threading.Event()
+
     def sudo(command, **kwargs):
         if "--stage dependencies" in command:
-            assert kwargs['hide'] is False
-            kwargs['out_stream'].write("Collecting torch\n")
-            kwargs['err_stream'].write("login-pass")
-            kwargs['err_stream'].write("word\n")
+            assert kwargs["hide"] is False
+            kwargs["out_stream"].write("Collecting torch\n")
+            kwargs["err_stream"].write("login-pass")
+            kwargs["err_stream"].write("word\n")
             running.set()
             finish.wait(5)
+
     connection.sudo.side_effect = sudo
     manager.connection_factory = Mock(return_value=connection)
     monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
@@ -255,92 +371,111 @@ def test_package_output_is_visible_before_remote_command_finishes(setup, key, mo
     data = manager.start(request(key))
     try:
         assert running.wait(3)
-        node = manager.operation(data['id'])['nodes'][0]
-        assert node['steps']['dependencies'] == 'running'
-        assert 'Collecting torch' in node['log_text']
-        assert 'login-password' not in node['log_text']
-        assert '[redacted]' in node['log_text']
+        node = manager.operation(data["id"])["nodes"][0]
+        assert node["steps"]["dependencies"] == "running"
+        assert "Collecting torch" in node["log_text"]
+        assert "login-password" not in node["log_text"]
+        assert "[redacted]" in node["log_text"]
     finally:
         finish.set()
     deadline = time.time() + 3
     while manager.active and time.time() < deadline:
-        time.sleep(.01)
+        time.sleep(0.01)
     assert not manager.active
 
 
-def test_stop_interrupts_only_selected_node_and_skips_registration(setup, key, monkeypatch):
+def test_stop_interrupts_only_selected_node_and_skips_registration(
+    setup, key, monkeypatch
+):
     import threading
+
     manager, cluster = setup
     inspect(manager, key, monkeypatch)
     connection = fake_connection(key)
     running, interrupted = threading.Event(), threading.Event()
+
     def sudo(command, **kwargs):
-        if '--stage dependencies' in command:
-            assert 'optimus.provisioning.interrupt run' in command
+        if "--stage dependencies" in command:
+            assert "optimus.provisioning.interrupt run" in command
             running.set()
             assert interrupted.wait(5)
-            raise RuntimeError('remote installer exited 130')
-        if 'optimus.provisioning.interrupt signal' in command:
-            kwargs['out_stream'].write('Sent SIGINT (Ctrl+C) to installer process group.\n')
+            raise RuntimeError("remote installer exited 130")
+        if "optimus.provisioning.interrupt signal" in command:
+            kwargs["out_stream"].write(
+                "Sent SIGINT (Ctrl+C) to installer process group.\n"
+            )
             interrupted.set()
+
     connection.sudo.side_effect = sudo
     manager.connection_factory = Mock(return_value=connection)
-    monkeypatch.setattr(module, 'build_bundle', lambda p: p.write_bytes(b'bundle'))
+    monkeypatch.setattr(module, "build_bundle", lambda p: p.write_bytes(b"bundle"))
     manager._verify = Mock()
     data = manager.start(request(key))
     try:
         assert running.wait(3)
-        with pytest.raises(OnboardingError, match='Unknown'):
-            manager.stop_node(data['id'], '10.0.0.99')
+        with pytest.raises(OnboardingError, match="Unknown"):
+            manager.stop_node(data["id"], "10.0.0.99")
         assert not interrupted.is_set()
-        manager.stop_node(data['id'], '10.0.0.2')
+        manager.stop_node(data["id"], "10.0.0.2")
     finally:
         interrupted.set()
     deadline = time.time() + 3
     while manager.active and time.time() < deadline:
-        time.sleep(.01)
+        time.sleep(0.01)
     assert not manager.active
-    result = manager.operation(data['id'])
-    node = result['nodes'][0]
-    assert result['status'] == node['status'] == 'cancelled'
-    assert node['steps']['dependencies'] == 'cancelled'
-    assert node['steps']['daemon'] == node['steps']['register'] == 'skipped'
-    assert 'Sent SIGINT' in node['log_text']
+    result = manager.operation(data["id"])
+    node = result["nodes"][0]
+    assert result["status"] == node["status"] == "cancelled"
+    assert node["steps"]["dependencies"] == "cancelled"
+    assert node["steps"]["daemon"] == node["steps"]["register"] == "skipped"
+    assert "Sent SIGINT" in node["log_text"]
     assert not cluster.config.workers
     manager._verify.assert_not_called()
-    signal_count = sum('interrupt signal' in c.args[0] for c in connection.sudo.call_args_list)
-    assert manager.stop_node(data['id'], '10.0.0.2')['status'] == 'cancelled'
-    assert sum('interrupt signal' in c.args[0] for c in connection.sudo.call_args_list) == signal_count
+    signal_count = sum(
+        "interrupt signal" in c.args[0] for c in connection.sudo.call_args_list
+    )
+    assert manager.stop_node(data["id"], "10.0.0.2")["status"] == "cancelled"
+    assert (
+        sum("interrupt signal" in c.args[0] for c in connection.sudo.call_args_list)
+        == signal_count
+    )
 
 
 def test_stop_endpoint_requires_local_same_origin_client():
     manager = Mock()
-    manager.stop_node.return_value = dict(status='stopping')
+    manager.stop_node.return_value = dict(status="stopping")
     app = FastAPI()
     app.include_router(create_router(manager))
-    route = '/api/onboarding/operations/op/nodes/10.0.0.2/stop'
-    local = TestClient(app, client=('127.0.0.1', 1234), base_url='http://localhost')
-    assert local.post(route, headers={'Origin':'https://evil.example'}).status_code == 403
-    lan = TestClient(app, client=('192.0.2.4', 1234), base_url='http://localhost')
+    route = "/api/onboarding/operations/op/nodes/10.0.0.2/stop"
+    local = TestClient(app, client=("127.0.0.1", 1234), base_url="http://localhost")
+    assert (
+        local.post(route, headers={"Origin": "https://evil.example"}).status_code == 403
+    )
+    lan = TestClient(app, client=("192.0.2.4", 1234), base_url="http://localhost")
     assert lan.post(route).status_code == 403
     manager.stop_node.assert_not_called()
     assert local.post(route).status_code == 202
-    manager.stop_node.assert_called_once_with('op', '10.0.0.2')
+    manager.stop_node.assert_called_once_with("op", "10.0.0.2")
 
 
 def test_stopping_queued_node_leaves_other_nodes_untouched(setup):
     import threading
+
     manager, _ = setup
-    manager.operations['queued'] = dict(status='running', nodes=[
-        dict(ip=ip, status='pending', steps={s:'pending' for s in STEPS})
-        for ip in ('10.0.0.2', '10.0.0.3')])
-    for ip in ('10.0.0.2', '10.0.0.3'):
-        manager.controls[('queued', ip)] = dict(cancel=threading.Event())
-    result = manager.stop_node('queued', '10.0.0.2')
-    assert result['status'] == 'stopping'
-    assert manager.controls[('queued','10.0.0.2')]['cancel'].is_set()
-    assert not manager.controls[('queued','10.0.0.3')]['cancel'].is_set()
-    assert manager.operation('queued')['nodes'][1]['status'] == 'pending'
+    manager.operations["queued"] = dict(
+        status="running",
+        nodes=[
+            dict(ip=ip, status="pending", steps={s: "pending" for s in STEPS})
+            for ip in ("10.0.0.2", "10.0.0.3")
+        ],
+    )
+    for ip in ("10.0.0.2", "10.0.0.3"):
+        manager.controls[("queued", ip)] = dict(cancel=threading.Event())
+    result = manager.stop_node("queued", "10.0.0.2")
+    assert result["status"] == "stopping"
+    assert manager.controls[("queued", "10.0.0.2")]["cancel"].is_set()
+    assert not manager.controls[("queued", "10.0.0.3")]["cancel"].is_set()
+    assert manager.operation("queued")["nodes"][1]["status"] == "pending"
 
 
 def test_fabric_connection_rejects_unknown_or_changed_keys(key):
@@ -427,7 +562,9 @@ def test_storage_reconciliation_is_idempotent_and_preserves_other_mounts(
         if command[:2] == ["timeout", "45"]:
             target = command[-1]
             active[target] = "isaac.local:" + (
-                "/srv/datasets" if target == str(dataset) else "/srv/checkpoints"
+                config["dataset"]["nfs_export"]
+                if target == str(dataset)
+                else config["training"]["checkpoint_nfs_export"]
             )
         return SimpleNamespace(returncode=0)
 

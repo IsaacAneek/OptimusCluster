@@ -46,6 +46,11 @@
 .workflow-node { border: 1px solid var(--border); border-radius: 10px; margin: 20px; overflow: hidden; }
 .workflow-heading { display: flex; align-items: center; justify-content: space-between; padding: 20px; background: var(--primary-surface); }
 .workflow-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.node-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.managed-node { min-width: 0; }
+.managed-node > .node-actions { padding: 14px 0; }
+.node-selection { display: flex; align-items: center; gap: 8px; padding-bottom: 12px; color: var(--muted); font-size: .875rem; }
+.maintenance-plan { display: grid; gap: 16px; line-height: 1.6; }
 .workflow-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); }
 .workflow-steps { padding: 12px; border-right: 1px solid var(--border); }
 .workflow-step { display: flex; width: 100%; align-items: center; gap: 10px; padding: 12px; text-align: left; border-radius: 6px; background: transparent; color: var(--muted); }
@@ -469,6 +474,7 @@ main {
   justify-content: space-between;
   align-items: center;
   gap: 15px;
+  flex-wrap: wrap;
   border-bottom: 1px solid #f0f0f0;
 }
 .panel-heading p {

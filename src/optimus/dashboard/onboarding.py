@@ -1,6 +1,6 @@
 """Dashboard endpoints for explicit, fingerprint-pinned worker onboarding."""
 
-from typing import List, Optional
+from typing import List, Optional, Literal
 from urllib.parse import urlsplit
 import asyncio
 import ipaddress
@@ -42,6 +42,17 @@ class ProvisionRequest(BaseModel):
     storage_server: str = Field(
         default="", max_length=253, pattern=r"^[A-Za-z0-9_.-]*$"
     )
+
+
+class MaintenancePlanRequest(BaseModel):
+    action: Literal["reinitialize", "uninstall"]
+    hostnames: List[str] = Field(default_factory=list, max_length=16)
+
+
+class MaintenanceRequest(ProvisionRequest):
+    action: Literal["reinitialize", "uninstall"]
+    approval_token: str = Field(min_length=10, max_length=128)
+    confirmation: str = Field(min_length=1, max_length=100)
 
 
 def same_origin(request):
@@ -124,6 +135,24 @@ def create_router(manager):
         local_provisioning(request)
         try:
             return manager.start(body)
+        except OnboardingError as exc:
+            raise HTTPException(409, str(exc))
+
+    @router.post("/maintenance/plan")
+    async def maintenance_plan(body: MaintenancePlanRequest, request: Request):
+        local_provisioning(request)
+        try:
+            return await asyncio.to_thread(
+                manager.plan_maintenance, body.action, body.hostnames
+            )
+        except (OnboardingError, DiscoveryError, ValueError) as exc:
+            raise HTTPException(409, str(exc))
+
+    @router.post("/maintenance", status_code=202)
+    def maintenance(body: MaintenanceRequest, request: Request):
+        local_provisioning(request)
+        try:
+            return manager.start_maintenance(body)
         except OnboardingError as exc:
             raise HTTPException(409, str(exc))
 
