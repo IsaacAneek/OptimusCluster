@@ -141,6 +141,12 @@ def run_training():
     configure_logging(rank)
     logger = get_logger(rank)
     logger.info(f"Starting worker training process for job '{job_id}' (World size: {world_size})")
+    shipped = os.environ.get("OPTIMUS_CODE_BUNDLE")
+    logger.info(
+        f"Training code: bundle {shipped[:12]} shipped by the controller ({os.getcwd()})"
+        if shipped
+        else "Training code: modules installed on this worker"
+    )
 
     # Resolve user factories from import paths ("module:function") before joining the
     # process group, so a bad path fails fast. Nothing sent over the network is

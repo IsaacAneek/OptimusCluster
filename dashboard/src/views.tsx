@@ -37,6 +37,7 @@ import {
   Spinner,
   ClusterTopology,
 } from "./ui";
+import { ControllerSetupPanel } from "./setup";
 
 type OverviewPoll = ReturnType<typeof usePoll<Overview>>;
 export function OverviewView({
@@ -275,6 +276,35 @@ export function NodesView() {
       ?.filter((n) => n.role === "Worker" && n.torch_version)
       .map((n) => n.torch_version),
   );
+  const [remounting, setRemounting] = useState("");
+  const storageFor = (hostname: string) =>
+    storage.data?.find((n) => n.role === "Worker" && n.hostname === hostname);
+  async function remount(hostname: string) {
+    setRemounting(hostname);
+    setSyncNotice(null);
+    try {
+      const res = await api<{ ok: boolean; results: { hostname: string; ok: boolean; stderr?: string }[] }>(
+        "/api/storage/remount",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hostnames: [hostname] }),
+          signal: AbortSignal.timeout(180000),
+        },
+      );
+      const failed = res.results.filter((r) => !r.ok);
+      setSyncNotice(
+        failed.length
+          ? { tone: "error", text: `Remount failed on ${failed.map((f) => `${f.hostname}: ${f.stderr || "error"}`).join("; ")}` }
+          : { tone: "success", text: `Remounted shared storage on ${hostname}.` },
+      );
+      storage.refresh();
+    } catch (e) {
+      setSyncNotice({ tone: "error", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRemounting("");
+    }
+  }
   async function syncCode(hostnames: string[]) {
     setSyncing(true);
     setSyncNotice(null);
@@ -336,6 +366,31 @@ export function NodesView() {
               <div className="managed-node" key={w.hostname}>
                 <label className="node-selection"><input type="checkbox" checked={targets.includes(w.hostname)} aria-label={`Select node ${w.hostname}`} onChange={e => setSelected(s => e.target.checked ? [...s,w.hostname] : s.filter(n => n !== w.hostname))} /> Select {w.hostname}</label>
                 <NodeCard worker={w} />
+                {(() => {
+                  const st = storageFor(w.hostname);
+                  if (!st || !mountTrouble(st)) return null;
+                  const bad = st.mount_health?.mounts.filter((m) => !m.ok) ?? [];
+                  return (
+                    <div className="mount-alert" role="status">
+                      <Badge status="ERROR" />
+                      <span className="inline-warning">
+                        Shared storage unusable:{" "}
+                        {bad.length
+                          ? bad.map((m) => `${m.path} ${m.error ?? ""}`).join("; ")
+                          : `stale mount on ${st.stale_mounts?.join(", ")}`}
+                      </span>
+                      <button
+                        className="button secondary"
+                        disabled={!!remounting}
+                        aria-busy={remounting === w.hostname}
+                        onClick={() => remount(w.hostname)}
+                      >
+                        {remounting === w.hostname && <Spinner />}
+                        {remounting === w.hostname ? "Remounting…" : "Remount"}
+                      </button>
+                    </div>
+                  );
+                })()}
                 <div className="node-actions"><button className="button secondary" disabled={maintenance.busy} onClick={() => maintenance.open("reinitialize", [w.hostname])}>Re-initialize Node</button><button className="button danger" disabled={maintenance.busy} onClick={() => maintenance.open("uninstall", [w.hostname])}>Uninstall Node</button></div>
               </div>
             ))}
@@ -375,6 +430,9 @@ export function NodesView() {
                 <td>{n.python_version || "—"}</td>
                 <td>
                   <code>{n.torch_version || "Not reported"}</code>
+                  {n.role === "Worker" && !n.error && !n.features?.includes("code_bundle") && (
+                    <span className="inline-warning"> · optimusd outdated: use Sync Code</span>
+                  )}
                 </td>
                 <td className="wrap">
                   {n.error ? (
@@ -727,6 +785,13 @@ function Logs({
   );
 }
 
+/** Stale (old controller IP) or unresponsive shared storage on a worker. */
+export function mountTrouble(n: StorageNode): boolean {
+  return (
+    (n.stale_mounts?.length ?? 0) > 0 ||
+    !!n.mount_health?.mounts.some((m) => !m.ok)
+  );
+}
 export function StorageView() {
   const storage = usePoll<StorageNode[]>("/api/storage", 10000);
   const datasets = usePoll<Dataset[]>("/api/datasets", 15000);
@@ -740,8 +805,7 @@ export function StorageView() {
         : ""),
     10000,
   );
-  const staleNodes =
-    storage.data?.filter((n) => (n.stale_mounts?.length ?? 0) > 0) ?? [];
+  const staleNodes = storage.data?.filter(mountTrouble) ?? [];
   const selectedDataset = datasets.data?.find(
     (d) => `${d.dataset_id}/${d.version}` === dataset,
   );
@@ -874,8 +938,8 @@ export function StorageView() {
       {actionNotice && <Notice tone={actionNotice.tone}>{actionNotice.text}</Notice>}
       {staleNodes.length > 0 && (
         <Notice tone="error">
-          <strong>Stale NFS mounts detected</strong> on{" "}
-          {staleNodes.map((n) => n.hostname).join(", ")} (pinned to an old controller IP).{" "}
+          <strong>Shared storage problem</strong> on{" "}
+          {staleNodes.map((n) => n.hostname).join(", ")} (mount pinned to an old controller IP or not responding). Workers retry automatically every 30 seconds.{" "}
           <button
             className="button secondary"
             disabled={busyAction !== ""}
@@ -885,6 +949,7 @@ export function StorageView() {
           </button>
         </Notice>
       )}
+      <ControllerSetupPanel />
       <Panel
         title="Shared storage"
         description="Active NFS mounts and exports reported by each node"

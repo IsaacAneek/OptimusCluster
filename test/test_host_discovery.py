@@ -184,7 +184,10 @@ def test_run_discovery_verifies_against_real_status_endpoint(fake, monkeypatch):
         good = d.run_discovery(subnet="127.0.0.0/30", port=port, secret="s3cret", include_local=True)
         assert [(h.hostname, h.verified, h.worker_id) for h in good.hosts] == [("localnode.local", True, "w-test")]
         bad = d.run_discovery(subnet="127.0.0.0/30", port=port, secret="wrong", include_local=True)
-        assert bad.hosts == [] and any("/v1/status failed" in w for w in bad.warnings)
+        # A daemon with another secret belongs to another controller: not enrolled,
+        # but reported (via its public identity) so it can be taken over.
+        assert bad.hosts == [] and any("Take over" in w for w in bad.warnings)
+        assert [h["ip"] for h in bad.foreign_hosts] == ["127.0.0.1"]
         unverified = d.run_discovery(subnet="127.0.0.0/30", port=port, include_local=True)
         assert len(unverified.hosts) == 1 and any("verification" in w for w in unverified.warnings)
     finally:
@@ -251,9 +254,37 @@ def test_discover_and_write_output_path_keeps_base_settings(fake, tmp_path):
 
 
 # ---- code reads hosts only from the generated config ----------------------
-def test_missing_config_error_has_discovery_hint(tmp_path):
-    with pytest.raises(FileNotFoundError, match="optimus discover"):
+def test_missing_config_error_has_setup_hint(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Generate config.yaml") as info:
         Optimus(config=str(tmp_path / "nope.yaml"))
+    assert str(tmp_path / "nope.yaml") in str(info.value)
+
+
+def test_missing_config_lists_every_searched_location(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPTIMUS_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError) as info:
+        Optimus()
+    message = str(info.value)
+    assert str(tmp_path / "config.yaml") in message
+    assert "optimus/config.yaml" in message and "/etc/optimus/config.yaml" in message
+
+
+def test_config_found_from_any_directory(tmp_path, monkeypatch):
+    from optimus.configuration import config_path, user_config_path
+
+    monkeypatch.delenv("OPTIMUS_CONFIG", raising=False)
+    elsewhere = tmp_path / "project"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    # Nothing yet: new configs are written to the user-level location.
+    assert config_path() == user_config_path()
+    user_config_path().parent.mkdir(parents=True)
+    user_config_path().write_text("cluster: {}\n")
+    assert config_path() == user_config_path()
+    # A project-local config.yaml wins over the user-level one.
+    (elsewhere / "config.yaml").write_text("cluster: {}\n")
+    assert config_path() == elsewhere / "config.yaml"
 
 
 @pytest.mark.parametrize("body", [{"cluster": {"secret": "x"}}, {"workers": []},
@@ -261,7 +292,7 @@ def test_missing_config_error_has_discovery_hint(tmp_path):
 def test_empty_worker_list_error_has_discovery_hint(tmp_path, body):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(body))
-    with pytest.raises(ConfigError, match="optimus discover"):
+    with pytest.raises(ConfigError, match="Configure selected"):
         Optimus(config=str(path))
     Optimus(config=str(path), allow_empty=True).close()  # dashboard mode
 

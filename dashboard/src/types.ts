@@ -125,6 +125,33 @@ export interface StorageNode {
   exports_source?: string;
   nfs_statistics?: string;
   stale_mounts?: string[];
+  features?: string[];
+  mount_health?: {
+    checked_at: number;
+    server_ips?: string[];
+    mounts: { path: string; ok: boolean; stale: boolean; error?: string | null }[];
+    last_heal?: { at: number; ok: boolean; reason: string; output: string } | null;
+  } | null;
+}
+export interface SetupCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+export interface ControllerStatus {
+  mode: "host" | "join";
+  ready: boolean;
+  storage_server: string;
+  subnet: string;
+  checks: SetupCheck[];
+}
+export interface PrepareResult {
+  ok: boolean;
+  error?: string;
+  output: string;
+  steps: { name: string; status: string }[];
+  status: ControllerStatus;
 }
 export interface Dataset {
   dataset_id: string;

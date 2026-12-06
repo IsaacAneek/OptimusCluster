@@ -69,6 +69,8 @@ class DiscoveryResult:
     warnings: List[str] = field(default_factory=list)
     local_ip: Optional[str] = None  # this machine's address on the scanned subnet
     lan_hosts: List[Dict[str, Any]] = field(default_factory=list)  # every live host
+    # optimusd hosts that rejected our secret: they belong to another controller.
+    foreign_hosts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -77,6 +79,7 @@ class DiscoveryResult:
             "hosts": [h.to_dict() for h in self.hosts],
             "warnings": list(self.warnings),
             "lan_hosts": list(self.lan_hosts),
+            "foreign_hosts": list(self.foreign_hosts),
         }
 
 
@@ -341,6 +344,26 @@ def _verify(host: str, port: int, secret: str, timeout: float):
         client.close()
 
 
+def worker_identity(host: str, port: int, timeout: float = 2.0) -> Dict[str, Any]:
+    """Public /v1/identity of an optimusd (no secret needed); {} if unavailable."""
+    import http.client
+    import json as _json
+
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", "/v1/identity")
+        resp = conn.getresponse()
+        body = resp.read(65536)
+        if resp.status != 200:
+            return {}
+        data = _json.loads(body.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+    finally:
+        conn.close()
+
+
 def run_discovery(
     subnet: Optional[str] = None,
     port: int = DEFAULT_PORT,
@@ -380,9 +403,20 @@ def run_discovery(
         if do_verify:
             status = _verify(ip, port, secret, verify_timeout)
             if status is None:
+                identity = worker_identity(ip, port)
+                owner = identity.get("controller_hostname") or ""
+                result.foreign_hosts.append(
+                    {
+                        "ip": ip,
+                        "hostname": host.hostname,
+                        "controller_hostname": owner,
+                        "cluster_name": identity.get("cluster_name") or "",
+                    }
+                )
                 result.warnings.append(
-                    f"{host.hostname} ({ip}) has port {port} open but /v1/status failed "
-                    "(wrong secret or not optimusd); skipped."
+                    f"{host.hostname} ({ip}) runs optimusd for "
+                    + (f"controller {owner}" if owner else "another controller")
+                    + ". Select it and choose 'Take over' to move it to this controller."
                 )
                 continue
             from optimus.protocol.messages import WorkerState

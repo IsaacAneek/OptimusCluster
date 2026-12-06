@@ -118,7 +118,7 @@ def preflight_report(cluster) -> Dict[str, Any]:
         issues.append(
             "Controller directories missing or not writable: "
             + ", ".join(missing_or_ro)
-            + f". Run: sudo mkdir -p {' '.join(missing_or_ro)} && sudo chown -R $USER:$USER {' '.join(missing_or_ro)}"
+            + ". Run `optimus prepare-controller` or click 'Prepare this PC' in the dashboard."
         )
     if ip_drifted:
         issues.append(
@@ -166,6 +166,22 @@ def remount_workers(
     )
     results: List[Dict[str, Any]] = []
     for w in targets:
+        # Current daemons heal themselves through their root helper; no SSH needed.
+        try:
+            client = cluster.client_manager.get_client(w.hostname, w.port)
+            _, data = client.request("POST", "/v1/mounts/remount", body={}, timeout=timeout + 75)
+            results.append(
+                {
+                    "hostname": w.hostname,
+                    "ok": bool(data.get("ok")),
+                    "stdout": data.get("output", ""),
+                    "stderr": "" if data.get("ok") else (data.get("output") or "remount failed"),
+                    "via": "optimusd",
+                }
+            )
+            continue
+        except Exception:
+            pass  # older daemon or API unreachable: fall back to SSH
         cmd = [*_ssh_base_args(cluster.config_path), f"{user}@{w.hostname}", remote_cmd]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 15)

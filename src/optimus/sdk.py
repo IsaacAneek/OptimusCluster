@@ -30,8 +30,10 @@ class Optimus:
 
     def __init__(self, config: Union[str, OptimusConfig, None] = None, allow_empty: bool = False):
         """
-        ``config`` is a path to the generated config.yaml (see ``optimus discover``).
-        Raises FileNotFoundError / ConfigError with a discovery hint when the file
+        ``config`` is optional: by default the generated config is found
+        automatically ($OPTIMUS_CONFIG, ./config.yaml, ~/.config/optimus/config.yaml,
+        /etc/optimus/config.yaml), so scripts run from any directory.
+        Raises ConfigFileNotFoundError / ConfigError with a setup hint when the file
         or its worker list is missing, unless ``allow_empty`` (used by the dashboard,
         which can run discovery itself).
         """
@@ -39,12 +41,15 @@ class Optimus:
             self.config_path = str(canonical_path())
             self.config = config
         else:
+            requested = config
             config = str(canonical_path(config))
             self.config_path = config
             if allow_empty and not os.path.isfile(config):
                 self.config = OptimusConfig()
             else:
-                self.config = OptimusConfig.load(config)
+                # Pass the caller's value so a missing-config error lists every
+                # location searched, not just the resolved fallback.
+                self.config = OptimusConfig.load(requested)
         if not allow_empty:
             self.config.require_workers()
 

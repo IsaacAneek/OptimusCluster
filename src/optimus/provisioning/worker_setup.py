@@ -32,7 +32,13 @@ except PermissionError as exc:
 """
 
 
-def configure_storage(config, user, fstab_path="/etc/fstab"):
+def _is_mounted(target):
+    """True if ``target`` is a mountpoint. Uses the mount table, never stat(), so a
+    dead hard NFS mount cannot hang setup (``mountpoint -q`` would)."""
+    return subprocess.run(["findmnt", "-rn", "-M", target], capture_output=True).returncode == 0
+
+
+def configure_storage(config, user, fstab_path="/etc/fstab", replace_storage=False):
     model = OptimusConfig.from_dict(config) if isinstance(config, dict) else config
     config = asdict(model)
     settings = worker_settings(model)
@@ -80,7 +86,6 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
     ]
     entries = []
     for export, target, mode in mounts:
-        pathlib.Path(target).mkdir(parents=True, exist_ok=True)
         source = f"{server}:{export}"
         active = subprocess.run(
             ["findmnt", "-rn", "-M", target, "-o", "SOURCE"],
@@ -88,9 +93,19 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
             capture_output=True,
         )
         if active.returncode == 0 and active.stdout.strip() != source:
-            raise SystemExit(
-                f"{target} is mounted from {active.stdout.strip()}; refusing to replace an active storage source. Unmount it deliberately first."
-            )
+            if not replace_storage:
+                raise SystemExit(
+                    f"{target} is mounted from {active.stdout.strip()}; refusing to replace an active storage source. "
+                    "If this worker belonged to another controller, use 'Take over' in the dashboard."
+                )
+            # Deliberate take-over from another controller: detach the old share
+            # (lazy, so a dead server cannot hang us). Its data stays on that server.
+            print(f"Take-over: detaching {target} from {active.stdout.strip()}", flush=True)
+            subprocess.run(["umount", "-lf", target], check=False)
+        # Never stat a path with a mount on it (a dead hard NFS mount would hang);
+        # a mountpoint already exists, so only create/inspect unmounted paths.
+        if active.returncode != 0 or replace_storage and active.stdout.strip() != source:
+            pathlib.Path(target).mkdir(parents=True, exist_ok=True)
         if active.returncode != 0 and any(pathlib.Path(target).iterdir()):
             raise SystemExit(
                 f"{target} contains local files; refusing to hide them behind an NFS mount. Move or preserve them explicitly first."
@@ -124,7 +139,7 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
         pass
 
     for export, target, mode in mounts:
-        is_mounted = subprocess.run(["mountpoint", "-q", target]).returncode == 0
+        is_mounted = _is_mounted(target)
         if is_mounted and resolved_server_ips:
             opts_proc = subprocess.run(
                 ["findmnt", "-rn", "-M", target, "-o", "OPTIONS"],
@@ -163,4 +178,8 @@ def configure_storage(config, user, fstab_path="/etc/fstab"):
 
 
 if __name__ == "__main__":
-    configure_storage(OptimusConfig.load(sys.argv[1]), sys.argv[2])
+    configure_storage(
+        OptimusConfig.load(sys.argv[1]),
+        sys.argv[2],
+        replace_storage="--replace-storage" in sys.argv[3:],
+    )

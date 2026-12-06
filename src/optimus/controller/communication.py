@@ -236,6 +236,36 @@ class WorkerClient:
             rest.JOBS_PATH, job, JobResponse, timeout=timeout, ok_statuses=(200, 201, 409)
         )
 
+    def ensure_code_bundle(self, bundle, timeout: Optional[float] = 30.0) -> bool:
+        """Upload a training code bundle unless the worker already has it.
+
+        Returns True if it was uploaded, False if already present. Raises
+        WorkerRequestError(404) from daemons that predate code shipping.
+        """
+        import base64
+
+        path = f"/v1/code/{bundle.digest}"
+        try:
+            _, data = self.request("GET", path, timeout=timeout)
+        except WorkerRequestError as exc:
+            if exc.status == 404:
+                raise WorkerRequestError(
+                    404,
+                    "OUTDATED_DAEMON",
+                    f"optimusd on {self.hostname} cannot receive training code (it predates "
+                    "code shipping). Update it: dashboard → Nodes → Sync Code, or `optimus sync`.",
+                ) from exc
+            raise
+        if data.get("present"):
+            return False
+        self.request(
+            "PUT",
+            path,
+            body={"archive": base64.b64encode(bundle.archive).decode("ascii")},
+            timeout=timeout,
+        )
+        return True
+
     def get_job_status(self, job_id: str, timeout: Optional[float] = None) -> JobStatusResponse:
         """GET /v1/jobs/{job_id}"""
         return self._get(rest.job_path(job_id), JobStatusResponse, timeout=timeout)

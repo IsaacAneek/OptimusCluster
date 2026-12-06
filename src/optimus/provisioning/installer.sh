@@ -3,7 +3,7 @@
 # Fabric supplies the bundle and configuration; this script owns worker state.
 set -Eeuo pipefail
 trap 'result=$?; echo "Installer failed at line $LINENO (exit $result): $BASH_COMMAND" >&2; exit "$result"' ERR
-SOURCE= CONFIG= SERVICE_USER= TORCH_VERSION= VISION_VERSION= STAGE=all
+SOURCE= CONFIG= SERVICE_USER= TORCH_VERSION= VISION_VERSION= STAGE=all REPLACE_STORAGE=
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="$2"; shift;;
@@ -12,7 +12,8 @@ while [ $# -gt 0 ]; do
     --torch-version) TORCH_VERSION="$2"; shift;;
     --vision-version) VISION_VERSION="$2"; shift;;
     --stage) STAGE="$2"; shift;;
-    --help|-h) echo 'Usage: sudo install.sh --source PATH --config PATH --user USER --torch-version VERSION --vision-version VERSION [--stage dependencies|repository|storage|daemon|uninstall|reinitialize|all]'; exit 0;;
+    --replace-storage) REPLACE_STORAGE=--replace-storage;;
+    --help|-h) echo 'Usage: sudo install.sh --source PATH --config PATH --user USER --torch-version VERSION --vision-version VERSION [--stage dependencies|repository|storage|daemon|uninstall|reinitialize|all] [--replace-storage]'; exit 0;;
     *) echo "Unknown argument: $1" >&2; exit 2;;
   esac
   shift
@@ -66,7 +67,7 @@ if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
 fi
 [ -x "$VENV/bin/python" ] || { echo 'Dependencies must be installed first.' >&2; exit 1; }
 if [ "$STAGE" = all ] || [ "$STAGE" = storage ]; then
-  "$VENV/bin/python" -m optimus.provisioning.worker_setup "$WORKER_CONFIG" "$SERVICE_USER"
+  "$VENV/bin/python" -m optimus.provisioning.worker_setup "$WORKER_CONFIG" "$SERVICE_USER" $REPLACE_STORAGE
 fi
 if [ "$STAGE" = all ] || [ "$STAGE" = daemon ]; then
   install -d -m 0755 "$(dirname "$UNIT_DEST")"
@@ -89,6 +90,8 @@ UMask=0027
 [Install]
 WantedBy=multi-user.target
 UNIT
+  # Narrow, argument-less root helper so optimusd can heal stale NFS mounts itself.
+  "$VENV/bin/python" -m optimus.worker.mount_health install-helper --config "$WORKER_CONFIG" --user "$SERVICE_USER"
   systemctl disable --now optimus-worker.service 2>/dev/null || true
   systemctl daemon-reload
   systemctl enable optimusd.service

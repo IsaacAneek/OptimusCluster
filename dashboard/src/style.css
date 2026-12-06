@@ -1556,3 +1556,85 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease both; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* Controller setup and cluster sharing */
+.setup-checks {
+  list-style: none;
+  margin: 0;
+  padding: 4px 20px 12px;
+  display: grid;
+  gap: 8px;
+}
+.setup-checks li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.setup-checks li.ok svg { color: var(--success); }
+.setup-checks li.todo svg { color: var(--warning); }
+.setup-checks small {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.setup-form {
+  display: grid;
+  gap: 12px;
+  padding: 8px 20px 20px;
+  max-width: 640px;
+}
+.setup-form p { margin: 0; }
+.setup-output summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  color: var(--blue);
+  margin-top: 12px;
+}
+.setup-output pre {
+  max-height: 280px;
+  overflow: auto;
+  padding: 12px;
+  background: var(--nav);
+  color: #e7eef0;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+}
+.sharing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  padding: 4px 20px 20px;
+}
+.sharing-grid section,
+.sharing-grid form {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+.sharing-grid h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  font-size: 0.875rem;
+}
+.sharing-grid p { margin: 0; }
+.sharing-grid .button { justify-self: start; }
+.invite-token {
+  max-height: 96px;
+  overflow: auto;
+  font-size: 0.75rem;
+}
+.takeover-notice { display: grid; gap: 10px; }
+.mount-alert {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mount-alert .button { justify-self: start; }
+@media (max-width: 760px) {
+  .sharing-grid { grid-template-columns: 1fr; }
+}

@@ -35,6 +35,7 @@ class DDPLauncher:
         required_ram_mb: int = 500,
         resume_from_checkpoint: bool = False,
         resume_checkpoint_path: str = "",
+        code_bundle=None,
     ) -> List[JobResponse]:
         """
         Reads the assigned worker ranks and submits JobSubmit requests over TCP.
@@ -56,6 +57,16 @@ class DDPLauncher:
         )
 
         responses: List[JobResponse] = []
+
+        if code_bundle is not None:
+            # Ship the developer's code first; unchanged code is not re-sent.
+            for node in selected_nodes:
+                client = self.client_manager.get_client(node.hostname, node.port)
+                uploaded = client.ensure_code_bundle(code_bundle)
+                logger.info(
+                    f"{'Uploaded' if uploaded else 'Reusing'} training code "
+                    f"{code_bundle.digest[:12]} ({len(code_bundle.files)} files) on {node.hostname}"
+                )
 
         for node in selected_nodes:
             client = self.client_manager.get_client(node.hostname, node.port)

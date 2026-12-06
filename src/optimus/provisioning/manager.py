@@ -176,6 +176,16 @@ if result.returncode != 1:
 PY"""
 
 
+def default_state_dir():
+    """Host trust and install logs live next to config.yaml (ops.py reads them there)."""
+    from optimus.configuration import config_path
+
+    folder = Path(config_path()).parent
+    if os.access(folder, os.W_OK) or not folder.exists():
+        return folder / ".optimus"
+    return Path.cwd() / ".optimus"
+
+
 class ProvisioningManager:
     def __init__(
         self,
@@ -184,7 +194,7 @@ class ProvisioningManager:
         connection_factory=make_connection,
     ):
         self.get_cluster = cluster_getter
-        self.state_dir = Path(state_dir or Path.cwd() / ".optimus")
+        self.state_dir = Path(state_dir or default_state_dir())
         self.connection_factory = connection_factory
         self.lock = threading.RLock()
         self.candidates = {}
@@ -386,8 +396,9 @@ class ProvisioningManager:
         ssh_ips = set(discover.scan_port(result.subnet, 22))
         local_ips = {i["cidr"].split("/")[0] for i in discover._local_interfaces()}
         workers = {h.ip: h for h in result.hosts}
+        foreign = {h["ip"]: h for h in getattr(result, "foreign_hosts", [])}
         hosts = {h["ip"]: h for h in result.lan_hosts}
-        for ip in ssh_ips | set(workers):
+        for ip in ssh_ips | set(workers) | set(foreign):
             hosts.setdefault(ip, {"ip": ip, "hostname": discover.resolve_hostname(ip)})
         candidates = {}
         for ip, host in hosts.items():
@@ -401,6 +412,12 @@ class ProvisioningManager:
                 is_optimus_worker=bool(worker),
                 status=worker.status if worker else None,
                 selectable=ip in ssh_ips and not is_local,
+                # Runs optimusd for another controller: provisioning must take it over.
+                managed_by=(
+                    (foreign[ip].get("controller_hostname") or "another controller")
+                    if ip in foreign
+                    else None
+                ),
             )
         with self.lock:
             if self.active:
@@ -480,6 +497,13 @@ class ProvisioningManager:
             else self.selected([n.ip for n in request.nodes])
         )
         by_ip = {n.ip: n for n in request.nodes}
+        owned = [h for h in selected if h.get("managed_by")]
+        if owned and action == "install" and not getattr(request, "replace_storage", False):
+            raise OnboardingError(
+                "These workers belong to another controller: "
+                + ", ".join(f"{h['hostname']} ({h['managed_by']})" for h in owned)
+                + ". Confirm 'Take over' to move them to this controller."
+            )
         with self.lock:
             if self.active:
                 raise OnboardingError("A provisioning operation is already running.")
@@ -998,6 +1022,14 @@ class ProvisioningManager:
                             error=None,
                         )
                     return
+            # Let this worker's service account use the controller's shared storage
+            # (NFS checks numeric UIDs). Done here so nobody has to look up UIDs.
+            service_uid = execute(
+                "run", f"id -u {shlex.quote(node.username or request.username)}", timeout=10
+            ).stdout.strip()
+            self._append_log(
+                operation_id, node.ip, self._grant_storage_access(service_uid) + "\n"
+            )
             # Cleanup can reclaim the very space needed to reinstall. Uninstall
             # returns above without applying installation-only disk/RAM limits.
             step = "resources"
@@ -1010,13 +1042,19 @@ class ProvisioningManager:
             self._step(operation_id, node.ip, step, "completed")
             for step in ("repository", "dependencies", "storage", "daemon"):
                 self._step(operation_id, node.ip, step, "running")
+                takeover = (
+                    " --replace-storage"
+                    if step == "storage" and getattr(request, "replace_storage", False)
+                    else ""
+                )
                 execute(
                     "sudo",
                     self._interrupt_command(remote, "run")
                     + " -- "
                     + installer
                     + " --stage "
-                    + step,
+                    + step
+                    + takeover,
                     timeout=1800 if step == "dependencies" else 180,
                 )
                 self._step(operation_id, node.ip, step, "completed")
@@ -1130,6 +1168,46 @@ class ProvisioningManager:
                     except Exception:
                         pass
                 connection.close()
+
+    def _grant_storage_access(self, uid):
+        """Grant ``uid`` read on datasets and write on checkpoints, when this PC is
+        the storage server and owns those folders. Never fatal: storage
+        verification reports any remaining permission problem precisely."""
+        import shutil
+        import subprocess
+
+        if not re.fullmatch(r"\d{1,10}", uid or ""):
+            return f"[storage access] Could not read the worker service UID ({uid!r}); skipped."
+        cfg = self.get_cluster().config
+        if not shutil.which("setfacl"):
+            return (
+                "[storage access] setfacl is not installed on this controller (apt install acl); "
+                f"make sure UID {uid} can read datasets and write checkpoints."
+            )
+        notes = []
+        for path, perms in (
+            (cfg.dataset.controller_storage, "rX"),
+            (cfg.training.checkpoint_directory, "rwX"),
+        ):
+            if not os.path.isdir(path) or not os.access(path, os.W_OK):
+                notes.append(f"{path}: not a writable local folder on this PC; skipped")
+                continue
+            result = subprocess.run(
+                ["setfacl", "-R", "-m", f"u:{uid}:{perms}", "-m", f"d:u:{uid}:{perms}", path],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            # Partial failures (files owned by other users) are expected; the
+            # folder's default ACL is what new files inherit.
+            top = subprocess.run(
+                ["getfacl", "-cp", path], capture_output=True, text=True, timeout=20
+            )
+            granted = f"default:user:{uid}:" in (top.stdout or "")
+            notes.append(
+                f"{path}: UID {uid} {'granted ' + perms if granted else 'NOT granted: ' + (result.stderr or '').strip()[:200]}"
+            )
+        return "[storage access] " + "; ".join(notes)
 
     def _unregister(self, ip, hostname, operation_id):
         cluster = self.get_cluster()

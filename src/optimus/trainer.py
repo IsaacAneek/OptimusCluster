@@ -90,7 +90,7 @@ class Trainer:
         trainer = Trainer(
             cluster=cluster,
             dataset=dataset,
-            model_factory="example.cifar10:build_model",      # importable on workers
+            model_factory="example.cifar10:build_model",      # source shipped to workers
             dataset_factory="example.cifar10:build_dataset",  # optional
             model_kwargs={"num_classes": 10},
             epochs=100,
@@ -101,7 +101,9 @@ class Trainer:
 
     Workers rebuild the model and dataset by importing the given factories
     (``"module:function"`` strings, or module-level callables that Optimus turns into
-    such strings). See ``optimus.training.factories`` for the factory contracts.
+    such strings). The local ``.py`` source behind them is shipped with each job
+    (``ship_code=True``), and ``fit()`` checks the cluster first (``preflight=True``).
+    See ``optimus.training.factories`` for the factory contracts.
 
     ``model`` is optional: when given, the trained weights are loaded into it after
     ``fit()``; when omitted, it is built locally from ``model_factory``.
@@ -125,6 +127,8 @@ class Trainer:
         model_kwargs: Optional[Dict[str, Any]] = None,
         dataset_kwargs: Optional[Dict[str, Any]] = None,
         allow_synthetic_data: bool = False,
+        ship_code: bool = True,
+        preflight: bool = True,
     ):
         if dataset is None:
             raise ValueError("Trainer requires a dataset")
@@ -136,6 +140,10 @@ class Trainer:
         self.batch_size = batch_size
         self.loss_fn = loss_fn
         self.allow_synthetic_data = allow_synthetic_data
+        # Send the local source of the model/dataset factories with each job, so
+        # workers never run stale code and nothing needs syncing by hand.
+        self.ship_code = ship_code
+        self.preflight = preflight
         # Workers rebuild the optimizer/loss from these specs; anything we cannot
         # reproduce there is rejected here rather than silently replaced by SGD/CE.
         self.optimizer_spec = _optimizer_spec(optimizer) if optimizer is not None else None
@@ -256,7 +264,19 @@ class Trainer:
         5. Restores checkpoints on worker failure.
         6. Retrieves final weights to controller.
         """
+        from optimus.preflight import require_ready
+        from optimus.training.code_bundle import build_code_bundle
+
         logger.info(f"Starting Optimus managed training for job '{self.job_id}'")
+
+        # 0. Package the developer's code and check the cluster before doing any work.
+        code_bundle = (
+            build_code_bundle([self.model_factory, self.dataset_factory])
+            if self.ship_code
+            else None
+        )
+        if self.preflight:
+            require_ready(self.cluster, self.workers, needs_code_bundle=code_bundle is not None)
 
         # 1. Authoritative dataset preparation & cryptographic manifest
         manifest = self.cluster.dataset_manager.prepare_dataset(
@@ -265,6 +285,13 @@ class Trainer:
 
         # 2. Package training parameters (import paths + JSON kwargs only)
         training_args = self.build_training_args()
+        if code_bundle is not None:
+            training_args["code_bundle"] = code_bundle.describe()
+            logger.info(
+                f"Shipping training code {code_bundle.digest[:12]} with the job: "
+                + ", ".join(code_bundle.files[:8])
+                + (f" (+{len(code_bundle.files) - 8} more)" if len(code_bundle.files) > 8 else "")
+            )
 
         # 3. Submit and execute job via JobManager
         record = self.cluster.job_manager.run_training_job(
@@ -273,6 +300,7 @@ class Trainer:
             world_size=self.workers,
             training_args=training_args,
             max_restarts=self.cluster.config.training.max_restarts,
+            code_bundle=code_bundle,
         )
 
         if record.status != JobState.JOB_COMPLETED:

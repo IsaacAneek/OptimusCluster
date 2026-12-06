@@ -112,6 +112,7 @@ class JobManager:
         training_args: Optional[Dict[str, Any]] = None,
         max_restarts: int = 3,
         poll_interval: float = 2.0,
+        code_bundle=None,
     ) -> JobRecord:
         """
         Executes a distributed training run to completion, handling automatic fail-stop recovery.
@@ -170,7 +171,7 @@ class JobManager:
                     logger.info(f"Resuming job '{job_id}' from checkpoint: {latest_ckpt}")
 
                 # 3. Launch DDP on selected workers
-                self.launcher.launch(
+                self._launch_or_fail_fast(
                     schedule_result=sched_result,
                     master_addr=sched_result.selected_nodes[0].hostname,
                     master_port=29500 + (record.restart_count * 10),
@@ -183,6 +184,7 @@ class JobManager:
                             os.path.relpath(latest_ckpt, self.checkpoint_base_dir),
                         ) if latest_ckpt else ""
                     ),
+                    **({"code_bundle": code_bundle} if code_bundle is not None else {}),
                 )
                 record.status = JobState.JOB_RUNNING
                 self._persist(record)
@@ -246,6 +248,17 @@ class JobManager:
 
         self._persist(record)
         return record
+
+    def _launch_or_fail_fast(self, **kwargs):
+        """Launch; problems a restart cannot fix (outdated daemon) end the job."""
+        from optimus.controller.communication import WorkerRequestError
+
+        try:
+            return self.launcher.launch(**kwargs)
+        except WorkerRequestError as exc:
+            if exc.error_code in ("OUTDATED_DAEMON", "BAD_CODE_BUNDLE"):
+                raise NonRetryableJobError(exc.error_message) from exc
+            raise
 
     def _monitor_job_execution(
         self,

@@ -75,11 +75,19 @@ def _cmd_dashboard(args):
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
+    from optimus.configuration import config_path as resolve, missing_config_message
     from optimus.ops import preflight_report
     from optimus.sdk import Optimus
 
-    cluster = Optimus(config=args.config, allow_empty=True)
+    path = resolve(args.config)
+    if not path.is_file():
+        print(f"Config: MISSING\n\n  * {missing_config_message(args.config)}")
+        return 1
+    print(f"Config: {path}")
+    cluster = Optimus(config=str(path), allow_empty=True)
     report = preflight_report(cluster)
+    if not cluster.config.workers:
+        report["issues"].insert(0, "No workers configured. Dashboard → LAN discovery → Configure selected.")
     print(f"Controller: {report['controller_hostname']} (NFS server: {report['nfs_server']})")
     print(f"Live IP(s): {', '.join(report['live_ips']) or 'none'} (config.yaml: {report['configured_ip'] or 'unset'})")
     print("Controller directories:")
@@ -158,12 +166,69 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _cmd_prepare_controller(args: argparse.Namespace) -> int:
+    from optimus.cluster import OptimusConfig
+    from optimus.configuration import config_path as resolve, missing_config_message
+    from optimus.controller_setup import controller_status, prepare_script, run_prepare
+
+    path = resolve(args.config)
+    if not path.is_file():
+        print(f"error: {missing_config_message(args.config)}", file=sys.stderr)
+        return 1
+    config = OptimusConfig.load(str(path))
+    status = controller_status(config)
+    role = "storage host" if status["mode"] == "host" else f"joining storage on {status['storage_server']}"
+    print(f"Preparing this PC as an Optimus controller ({role}).")
+    if args.print_script:
+        print(prepare_script(config))
+        return 0
+    result = run_prepare(config, interactive=True)
+    status = controller_status(config)
+    for check in status["checks"]:
+        print(f"  [{'OK' if check['ok'] else '!!'}] {check['label']}: {check['detail']}")
+    return 0 if result["ok"] and status["ready"] else 1
+
+
+def _cmd_invite(args: argparse.Namespace) -> int:
+    from optimus.cluster import OptimusConfig
+    from optimus.cluster_invite import InviteError, make_invite
+
+    try:
+        token = make_invite(OptimusConfig.load(args.config))
+    except (InviteError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print("Share this token privately (it contains the cluster secret):\n")
+    print(token)
+    print("\nOn the other PC: optimus join <token>   (or dashboard → Join cluster)")
+    return 0
+
+
+def _cmd_join(args: argparse.Namespace) -> int:
+    from optimus.cluster_invite import InviteError, join
+
+    try:
+        summary = join(args.token, args.config, force=args.force)
+    except InviteError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Joined cluster '{summary['cluster_name']}' ({len(summary['workers'])} workers: "
+        f"{', '.join(summary['workers'])}). Config: {summary['config_path']}"
+    )
+    print(
+        f"Next: `optimus prepare-controller` mounts the shared storage from "
+        f"{summary['storage_server']} on this PC."
+    )
+    return 0
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="optimus", description="Optimus cluster tools")
     sub = parser.add_subparsers(dest="command", required=True)
 
     d = sub.add_parser("discover", help="scan the LAN for optimusd workers and write config.yaml")
-    d.add_argument("--config", default=str(config_path()), help="config file to read defaults from and update")
+    d.add_argument("--config", default=None, help="config file to read defaults from and update (default: auto-detected)")
     d.add_argument("--output", default=None, help="write here instead of --config")
     d.add_argument("--subnet", default=None, help="CIDR to scan (default: detected from the local interface)")
     d.add_argument("--port", type=int, default=None, help=f"optimusd port (default: {DEFAULT_PORT})")
@@ -179,30 +244,47 @@ def main(argv=None) -> None:
     dashboard.set_defaults(func=_cmd_dashboard)
 
     doc = sub.add_parser("doctor", help="check controller directories, mDNS/IP drift, and worker NFS mounts")
-    doc.add_argument("--config", default=str(config_path()), help="config file path")
+    doc.add_argument("--config", default=None, help="config file path (default: auto-detected)")
     doc.set_defaults(func=_cmd_doctor)
 
     warm = sub.add_parser("warm-cache", help="prepare manifest and hydrate local dataset cache on all workers")
     warm.add_argument("dataset_id", help="dataset ID under dataset.controller_storage")
     warm.add_argument("--version", default="v1", help="dataset version (default: v1)")
     warm.add_argument("--rehash", action="store_true", help="force manifest rehash before warming")
-    warm.add_argument("--config", default=str(config_path()), help="config file path")
+    warm.add_argument("--config", default=None, help="config file path (default: auto-detected)")
     warm.set_defaults(func=_cmd_warm_cache)
 
     rem = sub.add_parser("remount", help="remount NFS dataset and checkpoint shares on workers via mDNS")
-    rem.add_argument("--config", default=str(config_path()), help="config file path")
+    rem.add_argument("--config", default=None, help="config file path (default: auto-detected)")
     rem.add_argument("--user", default="pi", help="SSH username on workers (default: pi)")
     rem.add_argument("--workers", nargs="*", default=None, help="specific worker hostnames to remount")
     rem.set_defaults(func=_cmd_remount)
 
     sync = sub.add_parser("sync", help="fast sync of worker-code, examples, and optimus package to workers")
-    sync.add_argument("--config", default=str(config_path()), help="config file path")
+    sync.add_argument("--config", default=None, help="config file path (default: auto-detected)")
     sync.add_argument("--user", default="pi", help="SSH username on workers (default: pi)")
     sync.add_argument("--workers", nargs="*", default=None, help="specific worker hostnames to sync")
     sync.add_argument("--code-only", action="store_true", help="sync only worker-code/ and example/ without reinstalling optimus")
     sync.set_defaults(func=_cmd_sync)
 
+    prep = sub.add_parser("prepare-controller", help="one-time sudo setup of this PC: storage folders and NFS exports/mounts")
+    prep.add_argument("--config", default=None, help="config file path (default: auto-detected)")
+    prep.add_argument("--print-script", action="store_true", help="show the root script instead of running it")
+    prep.set_defaults(func=_cmd_prepare_controller)
+
+    inv = sub.add_parser("invite", help="print a token that lets another PC join this cluster")
+    inv.add_argument("--config", default=None, help="config file path (default: auto-detected)")
+    inv.set_defaults(func=_cmd_invite)
+
+    jn = sub.add_parser("join", help="configure this PC from another controller's invite token")
+    jn.add_argument("token", help="token from `optimus invite` or the dashboard")
+    jn.add_argument("--config", default=None, help="where to write config.yaml (default: ~/.config/optimus/config.yaml)")
+    jn.add_argument("--force", action="store_true", help="replace an existing config for a different cluster")
+    jn.set_defaults(func=_cmd_join)
+
     args = parser.parse_args(argv)
+    if args.command == "discover" and args.config is None:
+        args.config = str(config_path())
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     sys.exit(args.func(args))
 

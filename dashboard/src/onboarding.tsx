@@ -3,6 +3,7 @@ import { Circle, CircleDot, LoaderCircle, XCircle, Network, Search, ShieldCheck,
 import { api, usePoll } from "./api";
 import { LogConsole } from "./monitoring";
 import { Badge, Empty, LoadState, Modal, Notice, Panel, Spinner, Table } from "./ui";
+import { ClusterSharingPanel } from "./setup";
 
 type Candidate = {
   ip: string;
@@ -12,6 +13,7 @@ type Candidate = {
   is_optimus_worker: boolean;
   selectable: boolean;
   status?: string;
+  managed_by?: string | null;
 };
 type Candidates = {
   hosts: Candidate[];
@@ -200,6 +202,8 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
                 <td>
                   {h.is_optimus_worker ? (
                     <Badge status={h.status ?? "AVAILABLE"} />
+                  ) : h.managed_by ? (
+                    <span className="inline-warning">Managed by {h.managed_by}</span>
                   ) : (
                     <span className="muted">Not installed / not verified</span>
                   )}
@@ -237,6 +241,7 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
           onRefreshCluster={onScan}
         />
       )}
+      <ClusterSharingPanel onJoined={() => { poll.refresh(); onScan(); }} />
       {identities && (
         <Modal
           title="Configure worker nodes"
@@ -244,6 +249,9 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
         >
           <ConnectionForm
             identities={identities}
+            takeover={(data?.hosts ?? [])
+              .filter((h) => h.managed_by && identities.some((i) => i.ip === h.ip))
+              .map((h) => `${h.hostname} (${h.managed_by})`)}
             onStarted={(id) => {
               setOperation(id);
               setIdentities(undefined);
@@ -260,11 +268,14 @@ export function ConnectionForm({
   identities,
   onStarted,
   maintenance,
+  takeover = [],
 }: {
   identities: Identity[];
   onStarted: (id: string) => void;
   maintenance?: MaintenancePlan;
+  takeover?: string[];
 }) {
+  const [takeOver, setTakeOver] = useState(false);
   const [username, setUsername] = useState("pi");
   const [password, setPassword] = useState("");
   const [sudoPassword, setSudoPassword] = useState("");
@@ -274,12 +285,14 @@ export function ConnectionForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const blocked = identities.some(
-    (h) =>
-      h.error ||
-      h.trust === "changed" ||
-      (h.trust === "unknown" && !accepted[h.ip]),
-  );
+  const blocked =
+    (!maintenance && takeover.length > 0 && !takeOver) ||
+    identities.some(
+      (h) =>
+        h.error ||
+        h.trust === "changed" ||
+        (h.trust === "unknown" && !accepted[h.ip]),
+    );
   async function provision(event: React.FormEvent) {
     event.preventDefault();
     if (blocked || (maintenance && confirmation !== maintenance.confirmation)) return;
@@ -294,6 +307,7 @@ export function ConnectionForm({
           password: password || null,
           same_sudo_password: sameSudo,
           sudo_password: sudoPassword || null,
+          ...(maintenance ? {} : { replace_storage: takeOver }),
           nodes: identities.map((h) => ({
             ip: h.ip,
             username: overrides[h.ip] || null,
@@ -387,6 +401,21 @@ export function ConnectionForm({
           </label>
         </div>
       ))}
+      {!maintenance && takeover.length > 0 && (
+        <Notice>
+          <div className="takeover-notice">
+            <span>
+              <strong>Owned by another controller:</strong> {takeover.join(", ")}. Taking over
+              points these workers at this PC: their old storage mounts are detached (data on
+              the other controller is untouched) and that controller loses access.
+            </span>
+            <label className="check-label">
+              <input type="checkbox" checked={takeOver} onChange={(e) => setTakeOver(e.target.checked)} />
+              Take over these workers
+            </label>
+          </div>
+        </Notice>
+      )}
       <h3>2. Connect and provision</h3>
       <div className="form-grid">
         <label className="field">
@@ -432,10 +461,9 @@ export function ConnectionForm({
         </label>
       )}
       <p className="muted">
-        Dataset and checkpoint exports must already exist. Existing active
-        mounts from another source are left intact and reported as a setup
-        failure. Place custom Python training modules in{" "}
-        <code>worker-code/</code> on the controller before provisioning.
+        Prepare this PC (Storage &amp; data) first so the dataset and checkpoint
+        exports exist; workers are granted access to them automatically. Your
+        training code is sent with each job, so nothing else needs copying.
       </p>
       <p className="muted">
         Passwords are used in memory for this operation and cleared after

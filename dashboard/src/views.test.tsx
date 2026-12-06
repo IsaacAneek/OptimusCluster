@@ -185,7 +185,7 @@ describe("cluster views", () => {
       return respond({ ok: true, results: [{ hostname: "pi02.local", ok: true }] });
     });
     render(<StorageView />);
-    expect(await screen.findByText(/Stale NFS mounts detected/)).toBeTruthy();
+    expect(await screen.findByText(/Shared storage problem/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remount Stale Shares" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Warm Cache" })).toBeTruthy();
   });

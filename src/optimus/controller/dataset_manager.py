@@ -72,6 +72,17 @@ class DatasetManager:
                     f"Existing manifest for {dataset.dataset_id}:{dataset.version} is empty; rehashing..."
                 )
 
+        try:
+            return self._import_and_publish(dataset, dest_dir, manifest_path, allow_empty)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Cannot write dataset '{dataset.dataset_id}:{dataset.version}' into controller "
+                f"storage '{self.storage_root}' ({exc.strerror}: {exc.filename}). This PC is not "
+                "prepared as an Optimus controller yet: run `optimus prepare-controller` or click "
+                "'Prepare this PC' in the dashboard."
+            ) from exc
+
+    def _import_and_publish(self, dataset, dest_dir, manifest_path, allow_empty):
         # Import source if not already populated
         source = dataset.source
         if os.path.isdir(source):

@@ -39,6 +39,9 @@ class ProvisionRequest(BaseModel):
     password: Optional[SecretStr] = None
     same_sudo_password: bool = True
     sudo_password: Optional[SecretStr] = None
+    # Deliberate take-over of workers that belonged to another controller:
+    # detach their old NFS shares instead of refusing.
+    replace_storage: bool = False
 
 
 class MaintenancePlanRequest(BaseModel):

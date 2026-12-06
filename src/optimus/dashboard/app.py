@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from optimus.worker.diagnostics import safe_component
 from optimus.dashboard.observability import collect_jobs, collect_storage
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from optimus.protocol.messages import (
     WorkerState,
@@ -153,6 +153,81 @@ async def generate_config(request: Request):
         raise HTTPException(409, str(exc))
     except (OSError, ValueError) as exc:
         raise HTTPException(503, f"{type(exc).__name__}: {exc}")
+
+
+from fastapi import APIRouter
+from optimus.dashboard.onboarding import PrivateValidationRoute
+
+# Bodies here carry a sudo password or the cluster secret: never echo them in 422s.
+setup_router = APIRouter(route_class=PrivateValidationRoute)
+
+
+class PrepareControllerRequest(BaseModel):
+    sudo_password: Optional[SecretStr] = None
+
+
+class JoinClusterRequest(BaseModel):
+    token: str
+    force: bool = False
+
+
+@app.get("/api/controller/status")
+async def controller_setup_status():
+    from optimus.controller_setup import controller_status
+
+    return await asyncio.to_thread(controller_status, get_cluster().config)
+
+
+@setup_router.post("/api/controller/prepare")
+async def prepare_controller(body: PrepareControllerRequest, request: Request):
+    """Run the one-time root setup for this PC (folders, NFS exports or mounts)."""
+    from optimus.dashboard.onboarding import local_provisioning
+    from optimus.controller_setup import controller_status, run_prepare
+
+    local_provisioning(request)
+    cluster = get_cluster()
+    password = body.sudo_password.get_secret_value() if body.sudo_password else None
+    body.sudo_password = None
+    try:
+        result = await asyncio.to_thread(run_prepare, cluster.config, password)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    finally:
+        password = None
+    result["status"] = await asyncio.to_thread(controller_status, cluster.config)
+    return result
+
+
+@app.get("/api/cluster/invite")
+async def cluster_invite(request: Request):
+    """Copy-paste token for another developer's PC. Contains the cluster secret."""
+    from optimus.dashboard.onboarding import local_provisioning
+    from optimus.cluster_invite import InviteError, make_invite
+
+    local_provisioning(request)
+    try:
+        return {"token": make_invite(get_cluster().config)}
+    except InviteError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@setup_router.post("/api/cluster/join")
+async def cluster_join(body: JoinClusterRequest, request: Request):
+    from optimus.dashboard.onboarding import local_provisioning
+    from optimus.cluster_invite import InviteError, join
+
+    local_provisioning(request)
+    cluster = get_cluster()
+    try:
+        summary = await asyncio.to_thread(join, body.token, cluster.config_path, body.force)
+    except InviteError as exc:
+        raise HTTPException(409, str(exc))
+    await asyncio.to_thread(cluster.reload_workers, cluster.config_path)
+    cluster.probe_manager.start_probing_loop()
+    return summary
+
+
+app.include_router(setup_router)
 
 
 @app.get("/")

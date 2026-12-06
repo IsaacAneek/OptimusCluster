@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from example.cifar10 import CIFAR10_CLASSES  # noqa: E402
 from example.train_cifar10 import ensure_cifar10_dataset  # noqa: E402
 from optimus import Dataset, Optimus, Trainer  # noqa: E402
-from optimus.configuration import read_data  # noqa: E402
 
 
 def build_resnet_model(num_classes: int = len(CIFAR10_CLASSES)) -> nn.Module:
@@ -40,8 +39,8 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        default=os.environ.get("OPTIMUS_CONFIG", "config.yaml"),
-        help="Path to config.yaml",
+        default=None,
+        help="config.yaml (default: auto-detected)",
     )
     parser.add_argument("--epochs", type=int, default=3, help="Training epochs")
     parser.add_argument("--batch-size", type=int, default=32, help="Per-worker mini-batch size")
@@ -60,15 +59,11 @@ def main():
     )
     args = parser.parse_args()
 
-    # 1. Ensure real CIFAR-10 dataset is downloaded into controller NFS storage
-    dataset_path = os.path.join(
-        read_data(args.config)["dataset"]["controller_storage"], "cifar10", "v1"
-    )
-    ensure_cifar10_dataset(output_dir=dataset_path, samples_per_class=args.samples_per_class)
-
-    # 2. Initialize cluster controller
-    print(f"\nConnecting to Optimus Cluster using '{args.config}'...")
+    # 1. Initialize cluster controller first (config.yaml is found automatically)
     cluster = Optimus(config=args.config)
+
+    # 2. Get real CIFAR-10 into a local folder; fit() copies it to shared storage
+    dataset_path = ensure_cifar10_dataset(samples_per_class=args.samples_per_class)
 
     print("\n--- Worker Health and Availability ---")
     print(cluster.probe())

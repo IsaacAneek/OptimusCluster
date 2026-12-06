@@ -16,11 +16,48 @@ from optimus.cluster import OptimusConfig, managed_layout
 _LOCK = threading.RLock()
 
 
+SYSTEM_CONFIG = Path("/etc/optimus/config.yaml")
+
+
+def user_config_path():
+    """Per-user controller config: where the dashboard writes a brand-new config."""
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return (Path(base).expanduser() / "optimus" / "config.yaml").absolute()
+
+
+def config_search_paths():
+    """Lookup order when no explicit path or $OPTIMUS_CONFIG is given."""
+    return [Path.cwd() / "config.yaml", user_config_path(), SYSTEM_CONFIG]
+
+
 def config_path(path=None):
+    """Resolve the config file so scripts work from any directory.
+
+    Explicit path > $OPTIMUS_CONFIG > ./config.yaml > ~/.config/optimus/config.yaml
+    > /etc/optimus/config.yaml. When none exists yet, the user-level path is
+    returned: that is where Generate config.yaml / ``optimus discover`` write.
+    """
+    explicit = path or os.environ.get("OPTIMUS_CONFIG")
+    if explicit:
+        return Path(explicit).expanduser().absolute()
+    for candidate in config_search_paths():
+        if candidate.is_file() and os.access(candidate, os.R_OK):
+            return candidate.absolute()
+    return user_config_path()
+
+
+def missing_config_message(path=None):
+    searched = (
+        [str(config_path(path))]
+        if path or os.environ.get("OPTIMUS_CONFIG")
+        else [str(p) for p in config_search_paths()]
+    )
     return (
-        Path(path or os.environ.get("OPTIMUS_CONFIG", "config.yaml"))
-        .expanduser()
-        .absolute()
+        "No Optimus cluster is configured on this machine (looked in: "
+        + ", ".join(searched)
+        + "). Start the dashboard with `optimus dashboard` and click "
+        "'Generate config.yaml', or join an existing cluster with "
+        "`optimus join <invite-token>`."
     )
 
 

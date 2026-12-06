@@ -57,13 +57,17 @@ source /opt/optimus/venv/bin/activate
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -e .
 
-# 2. controller: open the onboarding dashboard (see "Install workers")
+# 2. controller: open the dashboard (see "Install workers")
 optimus dashboard
 
-# 3. dashboard: LAN discovery → Scan LAN → select Pis → Configure selected
+# 3. dashboard: Generate config.yaml → Storage & data → Prepare this PC (asks for sudo once)
+# 4. dashboard: LAN discovery → Scan LAN → select Pis → Configure selected
 ```
 
-Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
+Then run an example from any directory: `python example/train_cifar10.py --epochs 3 --workers 2`.
+The config is found automatically, the dataset is downloaded to a local cache and copied to shared storage, and the example's model code is shipped to the workers with the job.
+
+A second developer PC joins the same Pis with an invite instead of a new setup: **LAN discovery → Share this cluster → Create invite token** on the first PC, then **Join cluster** (or `optimus join <token>`) and **Prepare this PC** on the second.
 
 > [!IMPORTANT]
 > All machines must share a LAN and run the **same PyTorch version** (Gloo requires it). Raspberry Pi 5 with 64-bit Raspberry Pi OS is what Optimus is built and tested on.
@@ -86,7 +90,11 @@ Then run an example: `python example/train_cifar10.py --epochs 3 --workers 2`.
 
 ### Controller & NFS mounts
 
-Install as in the quick start, then create all five canonical controller directories (including `runs`, `logs`, and `cache`, not just the two NFS exports) and export `datasets` and `checkpoints` over NFS (use your own LAN subnet, e.g. `192.168.0.0/24`):
+Install as in the quick start, then click **Storage & data → Prepare this PC** in the localhost dashboard (or run `optimus prepare-controller`). It asks for your sudo password once, installs `nfs-kernel-server`/`acl` if missing, creates the five canonical directories owned by you, exports `datasets` (read-only) and `checkpoints` (read-write) to the detected LAN subnet, and shows a per-step result. On a PC that joined another developer's cluster it mounts that controller's shares at the same paths instead. `optimus prepare-controller --print-script` shows the exact root script.
+
+Worker NFS permissions are handled during worker setup: Optimus reads each worker's service-account UID and grants it read access to datasets and write access to checkpoints with ACLs (the folders are owned by you, so no extra sudo is needed).
+
+The equivalent manual steps, for reference:
 
 ```bash
 # 1. Create canonical directories owned by your controller user
@@ -104,9 +112,9 @@ sudo exportfs -ra && sudo systemctl restart nfs-kernel-server
 showmount -e localhost
 ```
 
-NFS access uses worker user IDs and groups, not just matching usernames. The checkpoint export must allow each worker service account to write. If worker IDs differ from the controller's directory owner, grant server-side ACL/shared-group permissions (for example `sudo setfacl -R -m u:1002:rwx -m d:u:1002:rwx /opt/optimus/checkpoints`, where `1002` is the worker `pi` UID). Storage verification runs as the service user and reports its UID/GID, directory ownership and mode when access is denied; changing an unmounted local directory does not fix permissions on the server.
+NFS access uses worker user IDs and groups, not just matching usernames. Storage verification runs as the service user and reports its UID/GID, directory ownership and mode when access is denied.
 
-**mDNS hostnames & IP changes:** Optimus configures worker `/etc/fstab` entries using the controller's mDNS `.local` hostname (e.g., `controller.local:/opt/optimus/datasets`) with `x-systemd.automount,x-systemd.idle-timeout=120`. If your controller switches interfaces or DHCP leases (e.g., Ethernet → Wi-Fi), run `optimus doctor` to detect stale NFS `addr=` bindings and `optimus remount` (or click **Remount Stale Shares** in the dashboard **Storage & data** view) to re-resolve the mDNS hostname cleanly.
+**mDNS hostnames & IP changes heal themselves.** Worker `/etc/fstab` entries use the controller's mDNS `.local` hostname with `x-systemd.automount,x-systemd.idle-timeout=120`. If the controller's IP changes (DHCP, Ethernet → Wi-Fi), the kernel keeps using the old address. `optimusd` checks its mounts every 30 seconds with a timeout, notices a mount pinned to an old IP or not responding, and remounts through a fixed root helper (`/usr/local/sbin/optimus-remount`, allowed by a one-line sudoers rule the installer writes). Job submission checks storage first and is rejected in seconds with a clear reason instead of hanging. The **Nodes** cards show a red badge with **Remount**, and `optimus remount` remains for manual use.
 
 Verify controller & cluster readiness at any time with:
 
@@ -134,7 +142,9 @@ Unknown host keys are remembered **after successful SSH authentication** in cont
 
 With the default `deployment` settings, the installer creates `/opt/optimus/venv`, copies explicitly supplied training modules into `/opt/optimus/code`, installs `/etc/optimus/config.yaml`, and creates `optimusd.service`. It pins torch/torchvision to the controller's release versions, mounts datasets read-only and checkpoints read/write with hard NFS mounts, and validates storage as the actual service user. It refuses to replace another active mount source or hide existing local files. It reconciles a managed `/etc/fstab` block and retains a backup. NFS UID/GID and export permissions must allow the worker account to read datasets and write checkpoints.
 
-Put importable custom model/dataset Python modules under `worker-code/` on the controller before provisioning. Only Python files from that explicit directory, the Optimus package, and bundled repository examples are transferred; the repository, `.env`, credentials, datasets, and checkpoints are not copied wholesale. The worker-code directory itself is **not** a secret store. Updating training code requires another provisioning operation or deliberate deployment of that code.
+Your training code is **shipped with every job** (see "Write your own job"), so nothing needs to be installed on workers for it. `worker-code/` remains supported for modules you want permanently installed on every worker.
+
+**Taking over workers from another controller.** If a Pi still runs `optimusd` for a different controller (for example after you move to a new PC), **Scan LAN** labels it *Managed by &lt;controller&gt;*. Select it and tick **Take over these workers** in the configure dialog: setup detaches its old NFS shares (lazily, so a dead old controller cannot hang it; data on that controller is untouched) and points it at this PC.
 
 For a manual install on one worker from a local repository clone, use the same installer through its wrapper:
 
@@ -159,6 +169,8 @@ The **Nodes** tab supports checkboxes and per-node **Re-initialize Node** / **Un
 Re-initialization stops services and their training children, unmounts managed NFS clients, removes the old local installation, reinstalls dependencies and the checkout, configures storage, and re-enables/verifies the daemon. Uninstall disables Optimus units, removes managed fstab entries, configuration, checkout/venv/cache/log directories, and removes the worker from the controller only after cleanup succeeds. Legacy clones are removed only when an Optimus service references them; legacy global `optimus` distributions are removed only when their installation metadata points to an owned source directory. Private-venv Python packages are deleted with the venv. Only apt packages recorded as installed by Optimus are candidates for removal; removal is skipped if apt would remove unrelated packages. Shared Python/SSH/systemd packages are retained. Busy mounts, active exports from the installation root, unrelated directories and unexpected node identities block deletion. Node maintenance never deletes data through a mounted NFS share. Progress, exact errors and per-node Stop/SIGINT controls use the same installation console.
 
 ### One canonical `config.yaml`
+
+Scripts, the CLI and the dashboard all find the config the same way, so you can run training from any directory: `$OPTIMUS_CONFIG`, then `./config.yaml`, then `~/.config/optimus/config.yaml`, then `/etc/optimus/config.yaml`. A new config is written to `~/.config/optimus/config.yaml`. When none exists, `Optimus()` fails with a message listing these locations and how to create one; it never silently falls back to defaults.
 
 The dashboard serves immediately without scanning the LAN, probing workers, or writing configuration at startup. Click the highlighted **Generate config.yaml** button to generate the configuration and start regular worker probing; **Probe Nodes** can also start probing configured workers. Start it with `optimus dashboard`; the launcher reads `controller.dashboard_host` and `controller.dashboard_port` from this file. The default bind address is localhost. Set `OPTIMUS_CONFIG` or pass `optimus dashboard --config /absolute/path/config.yaml` to choose another canonical file.
 
@@ -188,10 +200,13 @@ The CLI provides discovery, health checks, cache warming, NFS remounting, and fa
 ```bash
 optimus discover                       # scan LAN and update config.yaml
 optimus discover --subnet 10.0.0.0/24 --dry-run
-optimus doctor                         # check controller dirs, mDNS/IP drift, and worker NFS mounts
+optimus doctor                         # check config, controller dirs, mDNS/IP drift, and worker NFS mounts
+optimus prepare-controller             # one-time sudo setup of this PC (folders + NFS exports/mounts)
+optimus invite                         # token that lets another PC use these workers
+optimus join <token>                   # configure this PC from an invite
 optimus warm-cache cifar10 --version v1 # prepare manifest and pre-cache dataset on all workers
-optimus remount --user pi              # remount stale NFS shares via mDNS hostname
-optimus sync --user pi                 # fast sync of worker-code/, example/, and optimus + restart optimusd
+optimus remount                        # remount stale NFS shares (workers also do this themselves)
+optimus sync --user pi                 # update the optimus package on workers + restart optimusd
 ```
 
 `--subnet` is an explicit scan target; `--merge` retains unseen workers; `--output` writes another file; `--no-verify` explicitly trusts open daemon ports. The dashboard generator always verifies worker authentication before enrollment.
@@ -202,7 +217,7 @@ optimus sync --user pi                 # fast sync of worker-code/, example/, an
 
 ```bash
 optimus doctor
-python -c "from optimus import Optimus; print(Optimus(config='config.yaml').probe())"
+python -c "from optimus import Optimus; print(Optimus().probe())"
 ```
 
 You should see all controller directories `OK`, no stale NFS mounts, and every worker `AVAILABLE`.
@@ -220,8 +235,10 @@ From the repository root on the controller, with your virtual environment activa
 optimus doctor
 
 # 2. Run ResNet-18 across 2 Pis on real CIFAR-10:
-#    - Downloads 1,000 real CIFAR-10 images (100/class) into /opt/optimus/datasets/cifar10/v1
-#    - Generates /opt/optimus/datasets/cifar10/v1/manifest.json (SHA-256 per file)
+#    - Downloads 1,000 real CIFAR-10 images (100/class) into ~/.cache/optimus/datasets/cifar10
+#    - Copies them to /opt/optimus/datasets/cifar10/v1 and writes manifest.json (SHA-256 per file)
+#    - Checks every worker (reachability, PyTorch version, storage, daemon version) before starting
+#    - Ships example/*.py to the workers with the job
 #    - Pre-warms every worker's local cache (/opt/optimus/cache/files/cifar10/v1) over NFS
 #    - Launches 2-node PyTorch DDP over Gloo and loads final weights back onto the controller
 python example/train_resnet.py --warm-cache --epochs 3 --workers 2 --batch-size 32
@@ -267,10 +284,10 @@ Other bundled examples:
 
 ### Write your own job
 
-**1. Put your model and dataset code in an importable module** under `worker-code/` (for example `worker-code/mylab/models.py`), then sync it to every Pi with `optimus sync --code-only` (or **Sync Code** on the dashboard **Nodes** tab):
+**1. Put your model and dataset code in a module next to your script** (for example `~/mylab/models.py`). There is nothing to copy to the Pis: `fit()` ships the `.py` files of your project folder with each job, checked by SHA-256, and workers run exactly that code. Edit, re-run, done.
 
 ```python
-# worker-code/mylab/models.py
+# ~/mylab/models.py
 import torch.nn as nn
 from torchvision.datasets import ImageFolder
 from torchvision import transforms
@@ -284,7 +301,7 @@ def build_dataset(data_dir):            # data_dir = this worker's local cached 
     return ImageFolder(data_dir, transform=tf)
 ```
 
-**2. Put your data** in `/opt/optimus/datasets/<name>/<version>/`, as one folder per class for `ImageFolder`. Optimus hashes all files into `manifest.json` automatically (and rehashes if files change on disk).
+**2. Point `Dataset` at your data anywhere on this PC** (a folder with one sub-folder per class for `ImageFolder`, an archive, or an http(s) URL). `fit()` copies it into shared storage and hashes every file into `manifest.json` (and rehashes if files change).
 
 **3. Write the training script:**
 
@@ -296,10 +313,10 @@ from mylab.models import build_model
 
 logging.basicConfig(level=logging.INFO)
 
-cluster = Optimus(config="config.yaml")
+cluster = Optimus()                                  # config found automatically
 print(cluster.probe())                               # live worker telemetry
 
-dataset = Dataset(source="/opt/optimus/datasets/mydata/v1", dataset_id="mydata", version="v1")
+dataset = Dataset(source="~/data/mydata", version="v1")   # dataset_id defaults to "mydata"
 
 # Optional: pre-warm every worker's local cache before scheduling for 100% locality
 cluster.dataset_manager.prepare_dataset(dataset)
@@ -308,7 +325,7 @@ cluster.warm_cache("mydata", "v1")
 trainer = Trainer(
     cluster=cluster,
     dataset=dataset,
-    model_factory="mylab.models:build_model",        # import paths, resolved on every worker
+    model_factory="mylab.models:build_model",        # source is shipped to the workers
     dataset_factory="mylab.models:build_dataset",
     model_kwargs={"num_classes": 10},
     optimizer=torch.optim.SGD(build_model().parameters(), lr=0.01, momentum=0.9, weight_decay=1e-4),
@@ -323,6 +340,8 @@ print(metrics["final_loss"], metrics["final_model_path"])
 
 Optimus builds a local copy of the model from `model_factory` (available as `trainer.model`) and loads the trained weights into it after `fit()`.
 
+Before any work starts, `fit()` checks the cluster and stops with one list of every problem it finds: unreachable workers, PyTorch version drift, dead or stale NFS mounts, outdated `optimusd`, or an unprepared controller.
+
 ### `Trainer` arguments
 
 | Argument | Meaning | Default |
@@ -336,6 +355,8 @@ Optimus builds a local copy of the model from `model_factory` (available as `tra
 | `epochs`, `batch_size`, `lr` | Training length, per-worker batch size, learning rate | `10`, `32`, `0.01` |
 | `workers` | Number of Pis (DDP world size) | `scheduler.default_workers` |
 | `allow_synthetic_data` | Let workers train on random tensors when they have no dataset. Off by default | `False` |
+| `ship_code` | Send the local `.py` source behind the factories with the job. Turn off only to use code installed on workers (`worker-code/`) | `True` |
+| `preflight` | Check workers, versions and storage before starting | `True` |
 
 Optimizers or losses Optimus cannot recreate on a worker (custom subclasses, function losses, per-group settings, weight tensors) are **rejected with a clear error** instead of being silently replaced.
 
@@ -488,7 +509,8 @@ Advanced experiment comparison, validation metrics, and job submission/resume fo
 > [!WARNING]
 > Optimus is an MVP prototype.
 
-- **Code sync is explicit.** Model code must exist under the same module name on the controller and every worker (`worker-code/` + `optimus sync --code-only` or dashboard **Sync Code**). A model defined in `__main__` is rejected.
+- **Code is shipped, dependencies are not.** The `.py` files of your project folder travel with each job (up to 2.5 MB compressed); new pip packages must be installed on the workers. A factory defined inside the script being run (`__main__`) is rejected; put it in a module.
+- **Joined PCs can't add datasets by themselves.** The storage controller exports datasets read-only, so a PC that joined with an invite can train on datasets that already exist there; add new datasets from the storage controller.
 - **Shared storage is required.** Datasets and checkpoints move over NFS (datasets are cached locally on workers once hydrated).
 - **Same PyTorch version everywhere.** Workers must match the controller's PyTorch/torchvision release for Gloo DDP compatibility.
 - **Classification-shaped training.** The loop expects `(inputs, labels)` batches; no LR scheduler or validation pass yet.

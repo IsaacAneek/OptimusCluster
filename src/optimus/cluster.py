@@ -10,11 +10,18 @@ from typing import Any, Dict, List, Optional
 import yaml
 from optimus.paths import DEFAULT_ROOT, DEFAULT_PATHS, managed_layout
 
-DISCOVER_HINT = "Run `optimus discover` (or press Scan in the dashboard) to generate the worker list."
+DISCOVER_HINT = (
+    "Open the dashboard (`optimus dashboard`) → LAN discovery → Configure selected "
+    "to add workers, or run `optimus discover`."
+)
 
 
 class ConfigError(ValueError):
     """Configuration is missing or unusable; the message says how to fix it."""
+
+
+class ConfigFileNotFoundError(ConfigError, FileNotFoundError):
+    """No config.yaml was found; the message lists where Optimus looked."""
 
 
 @dataclass
@@ -184,13 +191,14 @@ class OptimusConfig:
 
     @classmethod
     def load(cls, config_path: str = None) -> "OptimusConfig":
-        from optimus.configuration import config_path as canonical_path
+        from optimus.configuration import (
+            config_path as canonical_path,
+            missing_config_message,
+        )
 
         path = canonical_path(config_path)
         if not path.is_file():
-            raise FileNotFoundError(
-                f"Configuration file not found: {path}. {DISCOVER_HINT}"
-            )
+            raise ConfigFileNotFoundError(missing_config_message(config_path))
 
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}

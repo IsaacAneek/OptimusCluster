@@ -35,6 +35,7 @@ def cleanup_fixture(tmp_path, monkeypatch):
     cfg = tmp_path / "etc/config.yaml"
     cfg.parent.mkdir()
     monkeypatch.setattr(lifecycle, "WORKER_CONFIG_PATH", cfg)
+    monkeypatch.setattr(lifecycle, "REMOUNT_HELPER_FILES", (tmp_path / "optimus-remount",))
     root = tmp_path / "optimus"
     root.mkdir()
     config = OptimusConfig.from_dict(

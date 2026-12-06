@@ -48,10 +48,22 @@ class JobExecutionRecord:
 class TrainingExecutor:
     """Manages active training process on the worker node."""
 
-    def __init__(self, logs_dir: str = None, dataset_root: str = None, cache_dir: str = None):
+    def __init__(
+        self,
+        logs_dir: str = None,
+        dataset_root: str = None,
+        cache_dir: str = None,
+        code_root: str = None,
+        checkpoint_root: str = None,
+    ):
         self.logs_dir = os.path.abspath(logs_dir or DEFAULT_PATHS["logging"]["directory"])
         self.dataset_root = dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"]
         self.cache_dir = cache_dir or DEFAULT_PATHS["cache"]["directory"]
+        self.code_root = code_root or os.path.join(self.cache_dir, "code")
+        self.checkpoint_root = checkpoint_root
+        # Optional callable(paths) -> error string or "" (set by optimusd's mount
+        # monitor). Rejects a job fast instead of letting it hang on dead NFS.
+        self.storage_check = None
         os.makedirs(self.logs_dir, exist_ok=True)
         self.current_job: Optional[JobExecutionRecord] = None
         self._lock = threading.Lock()
@@ -79,8 +91,42 @@ class TrainingExecutor:
                     rejection_reason=f"Insufficient available RAM: {avail_mb} MB available, {req.required_ram_mb} MB required",
                 )
 
+            # Shared storage must answer before we start: a hung hard NFS mount would
+            # otherwise freeze the training process (and the developer's terminal).
+            if self.storage_check is not None:
+                problem = self.storage_check(
+                    [p for p in (self.dataset_root, req.checkpoint_dir) if p]
+                )
+                if problem:
+                    return JobResponse(job_id=req.job_id, accepted=False, rejection_reason=problem)
+
+            # Training code shipped with this job (see optimus.training.code_bundle).
+            code_dir = None
+            try:
+                bundle = (json.loads(req.training_args_json or "{}") or {}).get("code_bundle") or {}
+            except ValueError:
+                bundle = {}
+            if bundle.get("digest"):
+                from optimus.training.code_bundle import code_bundle_dir
+
+                code_dir = code_bundle_dir(self.code_root, str(bundle["digest"]))
+                if code_dir is None:
+                    return JobResponse(
+                        job_id=req.job_id,
+                        accepted=False,
+                        rejection_reason=(
+                            f"Training code bundle {str(bundle['digest'])[:12]} was not uploaded "
+                            "to this worker before the job was submitted"
+                        ),
+                    )
+
             # Build environment variables for DDP
             env = os.environ.copy()
+            if code_dir is not None:
+                env["PYTHONPATH"] = os.pathsep.join(
+                    [str(code_dir)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+                )
+                env["OPTIMUS_CODE_BUNDLE"] = str(bundle["digest"])
             env["RANK"] = str(req.rank)
             env["WORLD_SIZE"] = str(req.world_size)
             env["MASTER_ADDR"] = req.master_addr
@@ -124,6 +170,9 @@ class TrainingExecutor:
                     stdout=log_f,
                     stderr=subprocess.STDOUT,
                     preexec_fn=os.setsid,  # create separate process group for clean teardown
+                    # Run from the shipped code so `python -m` puts it first on sys.path,
+                    # ahead of any stale copy in optimusd's own working directory.
+                    cwd=str(code_dir) if code_dir is not None else None,
                 )
             except Exception as e:
                 log_f.close()

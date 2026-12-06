@@ -31,6 +31,7 @@ INSTALL_BASES = (Path("/opt"), Path("/home"))
 UNIT_DIRECTORY = Path("/etc/systemd/system")
 EXPORT_TABLE = Path("/var/lib/nfs/etab")
 WORKER_CONFIG_PATH = Path("/etc/optimus/config.yaml")
+REMOUNT_HELPER_FILES = (Path("/usr/local/sbin/optimus-remount"), Path("/etc/sudoers.d/optimus-remount"))
 
 
 def safe_root(value, user_home=None, deployment=False):
@@ -420,6 +421,9 @@ def cleanup(config, user, remove_packages=True, fstab_path="/etc/fstab", previou
         if override.is_dir() and not override.is_symlink():
             shutil.rmtree(override)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
+    # optimusd's NFS remount helper and its sudoers rule (see worker.mount_health).
+    for helper_file in REMOUNT_HELPER_FILES:
+        helper_file.unlink(missing_ok=True)
     for file in config_files:
         if any(inside(file, r) for r in roots):
             continue

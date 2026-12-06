@@ -192,6 +192,13 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 f"Supported protocol version is {CURRENT_PROTOCOL_VERSION}, received {version}",
             )
 
+        # Public, read-only identity: lets another controller show who owns this
+        # worker ("managed by X") before a deliberate take-over. No secrets.
+        if method == "GET" and urlsplit(self.path).path.rstrip("/") == "/v1/identity":
+            status, message = worker._handle_identity(None)
+            self._send(status, message)
+            return
+
         # Authentication
         if worker.cluster_secret:
             auth = self.headers.get(rest.AUTH_HEADER, "")
@@ -264,11 +271,19 @@ class WorkerServer:
         self.logs_dir = logs_dir or DEFAULT_PATHS["logging"]["directory"]
         self.resource_collector = ResourceCollector(cache_dir=self.cache_dir)
         self.cache_manager = CacheManager(cache_dir=self.cache_dir)
+        self.code_root = os.path.join(self.cache_dir, "code")
         self.executor = TrainingExecutor(
             logs_dir=self.logs_dir,
             dataset_root=dataset_root or DEFAULT_PATHS["dataset"]["worker_nfs_mount"],
             cache_dir=self.cache_dir,
+            code_root=self.code_root,
+            checkpoint_root=self.checkpoint_root,
         )
+        # Set by optimusd: background NFS mount health monitor (see mount_health).
+        self.mount_monitor = None
+        # Optional unauthenticated identity so other controllers can say who owns us.
+        self.cluster_name = ""
+        self.controller_hostname = ""
 
         self.start_time = time.time()
         self.state = WorkerState.AVAILABLE
@@ -291,7 +306,10 @@ class WorkerServer:
         self.routes.append(_Route(method.upper(), pattern, handler))
 
     def _register_default_routes(self) -> None:
-        self.register_route("GET", "/v1/storage", lambda req: (HTTPStatus.OK, storage_inventory()))
+        self.register_route("GET", "/v1/storage", self._handle_storage)
+        self.register_route("GET", "/v1/code/{digest}", self._handle_code_status)
+        self.register_route("PUT", "/v1/code/{digest}", self._handle_code_upload)
+        self.register_route("POST", "/v1/mounts/remount", self._handle_remount)
         self.register_route("GET", "/v1/logs", self._handle_node_logs)
         self.register_route("GET", rest.JOBS_PATH, self._handle_jobs)
         self.register_route("GET", rest.JOBS_PATH + "/{job_id}/logs", self._handle_logs)
@@ -305,6 +323,60 @@ class WorkerServer:
         self.register_route("GET", rest.JOBS_PATH + "/{job_id}", self._handle_job_status)
         self.register_route("POST", rest.JOBS_PATH + "/{job_id}/stop", self._handle_job_stop)
         self.register_route("POST", rest.SHUTDOWN_PATH, self._handle_shutdown)
+
+    # Capabilities newer controllers check in preflight (older daemons lack the key).
+    FEATURES = ["code_bundle", "mount_health", "identity"]
+
+    def _handle_storage(self, req: Request):
+        data = storage_inventory()
+        data["features"] = list(self.FEATURES)
+        data["mount_health"] = (
+            self.mount_monitor.snapshot() if self.mount_monitor is not None else None
+        )
+        return HTTPStatus.OK, data
+
+    def _handle_code_status(self, req: Request):
+        from optimus.training.code_bundle import code_bundle_dir
+
+        present = code_bundle_dir(self.code_root, req.path_params["digest"]) is not None
+        return HTTPStatus.OK, {"digest": req.path_params["digest"], "present": present}
+
+    def _handle_code_upload(self, req: Request):
+        import base64
+        import binascii
+        from optimus.training.code_bundle import CodeBundleError, install_code_bundle
+
+        body = rest.decode_json(req.body) if req.body else {}
+        try:
+            archive = base64.b64decode(str(body.get("archive", "")), validate=True)
+            target = install_code_bundle(archive, req.path_params["digest"], self.code_root)
+        except (binascii.Error, ValueError) as exc:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "BAD_CODE_BUNDLE", str(exc))
+        except OSError as exc:
+            raise ApiError(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "CODE_STORE_FAILED",
+                f"Cannot store code bundle under {self.code_root}: {exc}",
+            )
+        logger.info(f"Installed training code bundle {req.path_params['digest'][:12]} at {target}")
+        return HTTPStatus.OK, {"digest": req.path_params["digest"], "present": True}
+
+    def _handle_remount(self, req: Request):
+        if self.mount_monitor is None:
+            raise ApiError(
+                HTTPStatus.SERVICE_UNAVAILABLE, "UNAVAILABLE", "Mount monitor is not running"
+            )
+        result = self.mount_monitor.heal(reason=f"requested by {req.sender or 'controller'}")
+        return HTTPStatus.OK, result
+
+    def _handle_identity(self, req: Request):
+        return HTTPStatus.OK, {
+            "worker_id": self.worker_id,
+            "hostname": self.hostname,
+            "cluster_name": self.cluster_name,
+            "controller_hostname": self.controller_hostname,
+            "protocol_version": CURRENT_PROTOCOL_VERSION,
+        }
 
     def _status_response(self, status: Optional[int] = None) -> StatusResponse:
         if status is None:

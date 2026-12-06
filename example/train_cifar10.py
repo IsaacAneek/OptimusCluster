@@ -4,10 +4,10 @@ Demonstrates training a custom 4-layer Convolutional Neural Network (ConvNet)
 on the CIFAR-10 10-class image classification dataset across Raspberry Pi 5 workers
 using the Optimus SDK and PyTorch DDP over Gloo.
 
-Automatically checks for and downloads CIFAR-10 if not present locally.
+Automatically downloads a CIFAR-10 subset into ~/.cache/optimus/datasets on first
+run. Optimus copies it into the cluster's shared storage and ships this example's
+model/dataset code to the workers with the job: nothing to set up per run.
 """
-
-from optimus.configuration import read_data
 
 import argparse
 import os
@@ -24,17 +24,20 @@ from example.cifar10 import CIFAR10_CLASSES, build_model  # noqa: E402
 from optimus import Dataset, Optimus, Trainer  # noqa: E402
 
 FASTAI_CIFAR10_URL = "https://s3.amazonaws.com/fast-ai-imageclas/cifar10.tgz"
+LOCAL_CACHE = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "optimus", "datasets", "cifar10"
+)
 
 
 def ensure_cifar10_dataset(
-    output_dir: str = None,
+    output_dir: str = LOCAL_CACHE,
     samples_per_class: int = 100,
 ) -> str:
     """
-    Ensures CIFAR-10 dataset is downloaded and structured into class subdirectories.
+    Ensures CIFAR-10 is downloaded locally, structured into class subdirectories.
     If not already populated, streams the archive from the FastAI S3 mirror.
+    This is an ordinary user folder; Optimus handles shared cluster storage.
     """
-    output_dir = output_dir or os.path.join(read_data()["dataset"]["controller_storage"], "cifar10", "v1")
     os.makedirs(output_dir, exist_ok=True)
 
     # Check if dataset already has images
@@ -95,7 +98,7 @@ def ensure_cifar10_dataset(
 
 def main():
     parser = argparse.ArgumentParser(description="Optimus CIFAR-10 Distributed CNN Training")
-    parser.add_argument("--config", type=str, default="config.yaml", help="Path to config.yaml")
+    parser.add_argument("--config", type=str, default=None, help="config.yaml (default: auto-detected)")
     parser.add_argument("--epochs", type=int, default=3, help="Training epochs")
     parser.add_argument("--batch-size", type=int, default=32, help="Per-worker mini-batch size")
     parser.add_argument("--lr", type=float, default=0.01, help="Learning rate")
@@ -103,25 +106,21 @@ def main():
     parser.add_argument("--samples-per-class", type=int, default=100, help="Samples to download per class")
     args = parser.parse_args()
 
-    # 1. Ensure CIFAR-10 dataset is present on the controller's authoritative storage
-    dataset_path = os.path.join(read_data(args.config)["dataset"]["controller_storage"], "cifar10", "v1")
-    ensure_cifar10_dataset(output_dir=dataset_path, samples_per_class=args.samples_per_class)
-
-    # 2. Connect to the Optimus cluster controller
-    print(f"\nConnecting to Optimus Cluster using '{args.config}'...")
+    # 1. Connect to the Optimus cluster first, so setup problems show before any download
+    #    (config.yaml is found automatically)
     cluster = Optimus(config=args.config)
+    print(f"Connected to Optimus cluster '{cluster.config.cluster.name}' ({cluster.config_path})")
+
+    # 2. Get CIFAR-10 into a normal local folder (downloaded once)
+    dataset_path = ensure_cifar10_dataset(samples_per_class=args.samples_per_class)
 
     # Display live worker telemetry
     print("\n--- Live Cluster Worker Telemetry ---")
     print(cluster.probe())
     print("--------------------------------------\n")
 
-    # 3. Define the dataset abstraction
-    dataset = Dataset(
-        source=dataset_path,
-        dataset_id="cifar10",
-        version="v1",
-    )
+    # 3. Point Optimus at the local folder; fit() copies it to shared storage
+    dataset = Dataset(source=dataset_path, dataset_id="cifar10", version="v1")
 
     # 4. Construct the custom CIFAR-10 CNN model and optimizer
     model = build_model(num_classes=10)
@@ -132,8 +131,8 @@ def main():
     print(f"Model Architecture: CIFAR10ConvNet ({total_params:,} trainable parameters)")
 
     # 5. Initialize the managed Trainer
-    # Workers rebuild the model and dataset by importing these factories; nothing in
-    # src/optimus needs to know about CIFAR-10.
+    # Workers rebuild the model and dataset from these factories. Their source
+    # (example/cifar10.py) is shipped with the job, so edits take effect immediately.
     trainer = Trainer(
         cluster=cluster,
         model=model,

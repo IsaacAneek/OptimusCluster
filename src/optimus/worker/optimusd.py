@@ -60,6 +60,19 @@ class OptimusDaemon:
         )
         self.server.on_shutdown = self._request_exit
         self._running = False
+        self.mount_monitor = None
+        if config is not None:
+            self.server.cluster_name = config.cluster.name
+            self.server.controller_hostname = config.controller.hostname
+            if config.dataset.nfs_server:
+                from optimus.worker.mount_health import MountMonitor
+
+                self.mount_monitor = MountMonitor(
+                    mounts=[config.dataset.worker_nfs_mount, config.worker_checkpoint_root],
+                    nfs_server=config.dataset.nfs_server,
+                )
+                self.server.mount_monitor = self.mount_monitor
+                self.server.executor.storage_check = self.mount_monitor.storage_problem
 
     def _request_exit(self) -> None:
         logger.info("Shutdown requested via REST API, exiting...")
@@ -71,6 +84,8 @@ class OptimusDaemon:
         logger.info("Verified CPU-only PyTorch %s (Gloo available)", build["torch"])
         logger.info(f"Starting optimusd '{self.worker_id}' on {self.hostname}:{self.port}")
         self.server.start()
+        if self.mount_monitor is not None:
+            self.mount_monitor.start()
         self._running = True
 
         def _sig_handler(signum, frame):
@@ -87,6 +102,8 @@ class OptimusDaemon:
 
     def stop(self) -> None:
         self._running = False
+        if self.mount_monitor is not None:
+            self.mount_monitor.stop()
         self.server.stop()
         logger.info("optimusd stopped successfully.")
 

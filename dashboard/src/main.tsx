@@ -27,6 +27,7 @@ import {
 import "./style.css";
 import { Notice } from "./ui";
 import { MonitoringView } from "./monitoring";
+import { ControllerSetupPanel } from "./setup";
 const navigation = [
   {
     id: "overview",
@@ -244,6 +245,7 @@ export function App() {
           {configMessage && <Notice tone="success">{configMessage}</Notice>}
           {needsConfig && <div className="setup-guide"><span className="setup-number">01</span><div><strong>Start with Generate config.yaml</strong><p>Detect your network, then discover and connect your workers.</p></div><span className="setup-caption">CLUSTER SETUP</span></div>}
           <div className="view-content" key={`${view}-${revision}`}>
+            {view === "overview" && config.data && <ControllerSetupPanel compact />}
             {view === "overview" && (
               <OverviewView overview={overview} navigate={setView} />
             )}

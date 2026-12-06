@@ -78,9 +78,23 @@ class Dataset:
     def __init__(
         self,
         source: str,
-        dataset_id: str,
+        dataset_id: Optional[str] = None,
         version: str = "v1",
     ):
+        """
+        ``source`` is any local folder, archive, or http(s) URL on the controller;
+        Optimus copies it into shared controller storage on ``fit()``. Developers
+        never need to know where that storage lives. ``dataset_id`` defaults to
+        the folder/archive name.
+        """
+        if not source.startswith(("http://", "https://")):
+            source = os.path.abspath(os.path.expanduser(source))
+        if not dataset_id:
+            base = os.path.basename(source.rstrip("/")) or "dataset"
+            for suffix in (".tar.gz", ".tgz", ".zip", ".tar"):
+                if base.endswith(suffix):
+                    base = base[: -len(suffix)]
+            dataset_id = "".join(c if c.isalnum() or c in "-_." else "-" for c in base)
         self.source = source
         self.dataset_id = dataset_id
         self.version = version
