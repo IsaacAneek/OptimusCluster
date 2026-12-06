@@ -4,28 +4,27 @@ Read this file before changing dashboard UI. Optimus is a working cluster consol
 
 ## Direction
 
-Deep navy navigation, warm off-white canvas, white data surfaces, restrained teal interaction. Compact operational layouts rather than marketing sections. Use Lucide SVG icons, locally bundled IBM Plex Sans and IBM Plex Mono, and flat surfaces. No decorative gradients, emoji tiles, or invented telemetry.
+Vibrant daylight ML showcase console tailored for university demos and projector readability. Crisp white elevated cards (`14px` radius, soft multi-layer shadow) over an airy tinted `#F5F8FC` canvas with subtle ambient teal/sky radial washes, rich **Teal → Ocean Blue (`#0D9488 → #0284C7`)** brand gradients for primary actions, logo mark, meters, and SVG controller/pipeline hero badges, and multi-tone semantic KPI accents (Teal, Blue, Indigo, Amber) so every section pops visually while preserving ≥ 4.5:1 WCAG contrast on every control and badge. Dark slate `#1E293B` is reserved strictly for monospaced log terminals with explicit high-contrast `#334155` / `#F8FAFC` toolbar buttons.
 
 ## Color tokens
 
 | Token | Hex | Role |
 | --- | --- | --- |
-| Canvas | #F6F7F5 | Main background |
-| Surface | #FFFFFF | Panels and inputs |
-| Navigation | #132A32 | Sidebar and terminal |
-| Navigation text | #BACBD0 | Secondary sidebar text |
-| Ink | #19313A | Primary text |
-| Muted | #5D7078 | Supporting text |
-| Border | #DCE3E1 | Dividers and controls |
-| Action | #087F78 | Primary actions, links, focus, active training |
-| Action hover | #06665F | Hovered primary actions |
-| Action soft | #EAF5F2 | Selected and setup backgrounds |
-| Success | #217044 | Verified healthy and completed |
-| Success soft | #EDF7EF | Healthy status background |
-| Warning | #8B580B | Unverified, stale, needs attention |
-| Warning soft | #FFF7E8 | Warning background |
-| Danger | #B33939 | Errors and destructive actions |
-| Danger soft | #FFF0EE | Error background |
+| Canvas | #F7F9F8 | Main background |
+| Surface / Rail | #FFFFFF | Panels, inputs, and light left navigation rail |
+| Terminal | #1E293B | Monospaced log consoles only |
+| Ink | #0F172A | Primary headings, metrics, and node labels |
+| Muted | #526470 | Supporting text and metadata |
+| Border | #E2E8E6 | Dividers, rail edge, and card hairlines |
+| Action | #0F766E | Primary actions, active nav, links, focus, live flow |
+| Action hover | #0B5E58 | Hovered primary actions |
+| Action soft | #E6F6F3 | Active nav pill, setup banner, and controller diagram card |
+| Success | #047857 | Verified healthy and completed |
+| Success soft | #ECFDF5 | Healthy status and online node background |
+| Warning | #B45309 | Unverified, stale, needs attention |
+| Warning soft | #FFFBEB | Warning status background |
+| Danger | #B91C1C | Errors and destructive actions |
+| Danger soft | #FEF2F2 | Error status background |
 
 Retain `--blue` as an alias for the action token for existing components. Status labels must accompany colors. An unknown worker is unverified, never healthy. Missing data uses an em dash, never an invented zero.
 
@@ -50,6 +49,9 @@ Build and run frontend tests. Check the live app at desktop and mobile widths, a
 
 Reference guidance: [Awesome DESIGN.md](https://github.com/voltagent/awesome-design-md), [Impeccable](https://github.com/pbakaus/impeccable), and [Vercel Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines). Tokens here are specific to Optimus.
 
-## Motion graphic
+## Motion graphics
 
-The worker health panel includes a compact SVG topology illustration using actual configured worker count and status colors. Show at most three worker glyphs and state when the count exceeds three. The traveling dot illustrates the configured connection, not measured network traffic. Replay is local and never probes or changes configuration. Entrance animations run on view changes or explicit replay, not on background polls.
+- **Overview (`ClusterTopology`):** Compact SVG topology using actual configured worker count and status colors (at most 3 glyphs shown, noting when count exceeds 3). Per-branch signal pulses travel from controller to each reachable worker and dashed red wires mark unavailable nodes.
+- **Storage & data (`StorageFlowGraphic`):** Illustrates the NFS (mDNS) → SHA-256 verification → worker local cache pipeline with real dataset/cache totals and a degraded broken-wire state when any worker mount is pinned to a stale IP.
+- **Job detail (`DDPSyncGraphic`):** Illustrates Gloo DDP AllReduce synchronization across ranks and Rank 0 atomic checkpointing.
+- Live architecture, pipeline, and DDP sync motion graphics loop continuously with seamless dash and packet cadence, offer local keyboard-accessible Pause/Resume controls, never trigger polls or mutations, and respect `prefers-reduced-motion` (disabling spatial animation while preserving subtle 120ms color/state transitions on buttons).

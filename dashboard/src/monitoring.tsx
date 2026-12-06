@@ -25,14 +25,14 @@ export function LogConsole({ text, label, truncated = false, download }: {
   }
   return <div className="log-console">
     <div className="console-toolbar">
-      <span><Terminal size={15} /> {label}</span>
+      <span><Terminal size={15} aria-hidden="true" /> {label}</span>
       <div>
         <label><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> Follow</label>
         <button className="text-button" onClick={() => { setSnapshot(text); setPaused(!paused); }}>
-          {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? "Resume" : "Pause"}
+          {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />} {paused ? "Resume" : "Pause"}
         </button>
-        {download ? <a className="text-button" href={download} download><Download size={14} /> Download log</a>
-          : <button className="text-button" onClick={save}><Download size={14} /> Save view</button>}
+        {download ? <a className="text-button" href={download} download><Download size={14} aria-hidden="true" /> Download log</a>
+          : <button className="text-button" onClick={save}><Download size={14} aria-hidden="true" /> Save view</button>}
       </div>
     </div>
     {truncated && <p className="console-note">Showing the latest 64 KiB. Earlier output is outside this view.</p>}

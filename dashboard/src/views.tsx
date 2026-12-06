@@ -4,11 +4,15 @@ import {
   ArrowUpRight,
   Check,
   Database,
+  Download,
   HardDrive,
   Network,
+  RefreshCw,
   Search,
   Server,
   Terminal,
+  Trash2,
+  Upload,
 } from "lucide-react";
 import { api, bytes, duration, number, usePoll } from "./api";
 import { useNodeMaintenance } from "./node-maintenance";
@@ -36,6 +40,8 @@ import {
   Table,
   Spinner,
   ClusterTopology,
+  StorageFlowGraphic,
+  DDPSyncGraphic,
 } from "./ui";
 import { ControllerSetupPanel } from "./setup";
 
@@ -101,7 +107,12 @@ export function OverviewView({
           }
         >
           <LoadState {...workers} retry={workers.refresh} />
-          {!!workers.data?.length && <ClusterTopology statuses={workers.data.map(w => w.status)} />}
+          {!!workers.data?.length && (
+            <ClusterTopology
+              statuses={workers.data.map((w) => w.status)}
+              hostnames={workers.data.map((w) => w.hostname)}
+            />
+          )}
           {workers.data?.length ? (
             <div className="worker-list">
               {workers.data.map((w) => (
@@ -355,7 +366,7 @@ export function NodesView() {
         title="Training nodes"
         description="CPU, memory, temperature, and worker availability"
         action={<div className="node-actions">
-          <button className="button primary" aria-busy={syncing} disabled={syncing || maintenance.busy || !names.length} onClick={() => syncCode(targets)}>{syncing && <Spinner />}{syncing ? "Syncing code…" : targets.length ? `Sync Code (${targets.length})` : "Sync Code to All"}</button>
+          <button className="button primary" aria-busy={syncing} disabled={syncing || maintenance.busy || !names.length} onClick={() => syncCode(targets)}>{syncing ? <Spinner /> : <Upload size={15} aria-hidden="true" />}{syncing ? "Syncing code…" : targets.length ? `Sync Code (${targets.length})` : "Sync Code to All"}</button>
           <button className="button secondary" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("reinitialize", targets)}>{targets.length ? `Re-initialize Selected Nodes (${targets.length})` : "Re-initialize All Nodes"}</button>
           <button className="button danger" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("uninstall", targets)}>{targets.length ? `Uninstall Selected Nodes (${targets.length})` : "Uninstall All Nodes"}</button>
         </div>}
@@ -712,6 +723,7 @@ function JobDetail({ job: j, refresh }: { job: Job; refresh: () => void }) {
       ) : (
         <p>No saved placement available.</p>
       )}
+      <DDPSyncGraphic worldSize={j.world_size ?? placement.length} status={j.status} />
       {j.last_checkpoint_path && (
         <p className="muted">
           Latest checkpoint: <code>{j.last_checkpoint_path}</code>
@@ -941,11 +953,13 @@ export function StorageView() {
           <strong>Shared storage problem</strong> on{" "}
           {staleNodes.map((n) => n.hostname).join(", ")} (mount pinned to an old controller IP or not responding). Workers retry automatically every 30 seconds.{" "}
           <button
-            className="button secondary"
+            className="button secondary compact"
+            aria-busy={busyAction === "remount"}
             disabled={busyAction !== ""}
             onClick={() => remountStale(staleNodes.map((n) => n.hostname))}
           >
-            {busyAction === "remount" && <Spinner />}{busyAction === "remount" ? "Remounting…" : "Remount Stale Shares"}
+            {busyAction === "remount" ? <Spinner /> : <RefreshCw size={14} aria-hidden="true" />}
+            {busyAction === "remount" ? "Remounting…" : "Remount Stale Shares"}
           </button>
         </Notice>
       )}
@@ -955,6 +969,14 @@ export function StorageView() {
         description="Active NFS mounts and exports reported by each node"
       >
         <LoadState {...storage} retry={storage.refresh} />
+        <StorageFlowGraphic
+          datasetCount={datasets.data?.length ?? 0}
+          workerCount={storage.data?.filter((n) => n.role === "Worker").length ?? 0}
+          staleCount={staleNodes.length}
+          cachedBytes={bytes(
+            (cache.data ?? []).reduce((sum, c) => sum + (c.cached_bytes || 0), 0),
+          )}
+        />
         {storage.data?.map((n) => (
           <div className="storage-node" key={`${n.role}-${n.hostname}`}>
             <div className="section-title">
@@ -1022,29 +1044,35 @@ export function StorageView() {
           </div>
         ))}
       </Panel>
-      <div className="two-columns">
+      <div className="two-columns storage-split">
         <Panel
           title="Dataset versions"
           description="Files under the controller’s configured dataset storage"
         >
           <LoadState {...datasets} retry={datasets.refresh} />
           {datasets.data?.length ? (
-            <Table headers={["Dataset", "Version", "Files", "Size", "Manifest", "Actions"]}>
+            <Table headers={["Dataset", "Inventory", "Manifest", "Actions"]}>
               {datasets.data.map((d) => {
                 const key = `${d.dataset_id}/${d.version}`;
                 return (
                   <tr key={key}>
-                    <td>
-                      <strong>{d.dataset_id}</strong>
-                      {d.classes != null && d.classes > 0 && (
-                        <div className="muted">{d.classes} classes</div>
-                      )}
+                    <td className="dataset-name-col">
+                      <strong className="dataset-title">{d.dataset_id}</strong>
+                      <div className="dataset-meta">
+                        <span className="version-pill">{d.version}</span>
+                        {d.classes != null && d.classes > 0 && (
+                          <span>{d.classes} classes</span>
+                        )}
+                      </div>
                     </td>
                     <td>
-                      <code>{d.version}</code>
+                      <div className="dataset-stat numeric">
+                        <strong>{bytes(d.bytes)}</strong>
+                        <span>
+                          {number(d.files, 0)} {d.files === 1 ? "file" : "files"}
+                        </span>
+                      </div>
                     </td>
-                    <td>{number(d.files, 0)}</td>
-                    <td>{bytes(d.bytes)}</td>
                     <td>
                       {d.has_manifest && !d.manifest_stale ? (
                         <Badge status="AVAILABLE" />
@@ -1054,29 +1082,35 @@ export function StorageView() {
                         <span className="muted">Missing</span>
                       )}
                     </td>
-                    <td>
-                      <div className="node-actions">
+                    <td className="dataset-actions-col">
+                      <div className="dataset-actions">
                         <button
-                          className="button primary"
+                          className="button primary compact"
+                          aria-busy={busyAction === `warm:${key}`}
                           disabled={busyAction !== "" || d.files === 0}
                           onClick={() => warmDataset(d.dataset_id, d.version)}
                         >
-                          {busyAction === `warm:${key}` && <Spinner />}{busyAction === `warm:${key}` ? "Warming…" : "Warm Cache"}
+                          {busyAction === `warm:${key}` ? <Spinner /> : <Download size={14} aria-hidden="true" />}
+                          {busyAction === `warm:${key}` ? "Warming…" : "Warm Cache"}
                         </button>
                         <button
-                          className="button secondary"
+                          className="button secondary compact"
+                          aria-busy={busyAction === `rehash:${key}`}
                           disabled={busyAction !== "" || d.files === 0}
                           onClick={() => rehashDataset(d.dataset_id, d.version)}
                         >
-                          {busyAction === `rehash:${key}` && <Spinner />}{busyAction === `rehash:${key}` ? "Rehashing…" : "Rehash"}
+                          {busyAction === `rehash:${key}` ? <Spinner /> : <RefreshCw size={14} aria-hidden="true" />}
+                          {busyAction === `rehash:${key}` ? "Rehashing…" : "Rehash"}
                         </button>
                         <button
-                          className="button danger"
+                          className="button danger compact dataset-delete-btn"
+                          aria-label={busyAction === `delete:${key}` ? `Deleting ${key}` : `Delete ${key}`}
+                          title={`Delete ${key}`}
+                          aria-busy={busyAction === `delete:${key}`}
                           disabled={busyAction !== ""}
                           onClick={() => deleteDataset(d.dataset_id, d.version)}
                         >
-                          {busyAction === `delete:${key}` && <Spinner />}
-                          {busyAction === `delete:${key}` ? "Deleting…" : "Delete"}
+                          {busyAction === `delete:${key}` ? <Spinner /> : <Trash2 size={14} aria-hidden="true" />}
                         </button>
                       </div>
                     </td>
@@ -1099,6 +1133,7 @@ export function StorageView() {
           action={
             <select
               aria-label="Cache dataset"
+              className="cache-select"
               value={dataset}
               onChange={(e) => setDataset(e.target.value)}
             >
@@ -1116,39 +1151,58 @@ export function StorageView() {
         >
           <LoadState {...cache} retry={cache.refresh} />
           {cache.data?.length ? (
-            <Table headers={["Worker", "Cached", "Files", "Coverage", "Hits / misses"]}>
+            <div className="cache-worker-list">
               {cache.data.map((c) => {
                 const pct =
                   selectedDataset && selectedDataset.bytes > 0
                     ? Math.min(100, (c.cached_bytes / selectedDataset.bytes) * 100)
                     : null;
                 return (
-                  <tr key={c.hostname}>
-                    <td>{c.hostname}</td>
+                  <div className="cache-worker-row" key={c.hostname}>
+                    <div className="cache-worker-head">
+                      <div className="cache-worker-id">
+                        <span className={`cache-worker-icon${c.error ? " is-error" : ""}`}>
+                          <HardDrive size={15} aria-hidden="true" />
+                        </span>
+                        <strong>{c.hostname}</strong>
+                      </div>
+                      {c.error ? (
+                        <Badge status="ERROR" />
+                      ) : (
+                        <span className="cache-size-pill numeric">{bytes(c.cached_bytes)}</span>
+                      )}
+                    </div>
                     {c.error ? (
-                      <td colSpan={4} className="wrap inline-warning">
-                        {c.error}
-                      </td>
+                      <div className="cache-error">{c.error}</div>
                     ) : (
                       <>
-                        <td>{bytes(c.cached_bytes)}</td>
-                        <td>{c.cached_files}</td>
-                        <td>
-                          {pct != null ? (
+                        <div className="cache-stats numeric">
+                          <div>
+                            <span>Files</span>
+                            <strong>{number(c.cached_files, 0)}</strong>
+                          </div>
+                          <div>
+                            <span>Hits / misses</span>
+                            <strong>
+                              {number(c.cache_hits, 0)} / {number(c.cache_misses, 0)}
+                            </strong>
+                          </div>
+                          <div>
+                            <span>Coverage</span>
+                            <strong>{pct != null ? `${Math.round(pct)}%` : "All"}</strong>
+                          </div>
+                        </div>
+                        {pct != null && (
+                          <div className="cache-meter">
                             <Meter value={pct} label={`${c.hostname} cache`} />
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td>
-                          {c.cache_hits} / {c.cache_misses}
-                        </td>
+                          </div>
+                        )}
                       </>
                     )}
-                  </tr>
+                  </div>
                 );
               })}
-            </Table>
+            </div>
           ) : (
             !cache.loading && (
               <Empty title="No worker cache data">
@@ -1156,7 +1210,7 @@ export function StorageView() {
               </Empty>
             )
           )}
-          <p className="muted inset">
+          <p className="muted inset cache-footnote">
             Workers automatically hydrate their local cache from NFS during training, or click Warm Cache to pre-stage a dataset ahead of scheduling.
           </p>
         </Panel>

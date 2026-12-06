@@ -73,8 +73,29 @@ const navigation = [
   },
 ] as const;
 type View = (typeof navigation)[number]["id"];
+const VALID_VIEWS = new Set<string>(navigation.map((n) => n.id));
+function initialView(): View {
+  try {
+    const param = new URLSearchParams(window.location.search).get("tab");
+    if (param && VALID_VIEWS.has(param)) return param as View;
+  } catch {
+    /* ignore invalid location */
+  }
+  return "overview";
+}
 export function App() {
-  const [view, setView] = useState<View>("overview");
+  const [view, setViewState] = useState<View>(initialView);
+  function setView(next: View) {
+    setViewState(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === "overview") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", next);
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      /* ignore history restrictions */
+    }
+  }
   const [revision, setRevision] = useState(0);
   const [probing, setProbing] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -226,9 +247,6 @@ export function App() {
         <main id="main" tabIndex={-1}>
           <div className="page-title" key={view}>
             <div>
-              <div className="eyebrow">
-                CLUSTER WORKSPACE
-              </div>
               <h1>{current.label}</h1>
               <p>{current.description}</p>
             </div>
@@ -243,7 +261,23 @@ export function App() {
             </div>
           )}
           {configMessage && <Notice tone="success">{configMessage}</Notice>}
-          {needsConfig && <div className="setup-guide"><span className="setup-number">01</span><div><strong>Start with Generate config.yaml</strong><p>Detect your network, then discover and connect your workers.</p></div><span className="setup-caption">CLUSTER SETUP</span></div>}
+          {needsConfig && (
+            <div className="setup-guide">
+              <div>
+                <strong>Start with Generate config.yaml</strong>
+                <p>Detect your active LAN IP and discover connected Raspberry Pi workers.</p>
+              </div>
+              <button
+                className="button primary compact"
+                onClick={generateConfig}
+                aria-busy={generating}
+                disabled={generating || probing}
+              >
+                {generating ? <RefreshCw size={14} className="spin" aria-hidden="true" /> : <Settings2 size={14} aria-hidden="true" />}
+                {generating ? "Generating…" : "Generate now"}
+              </button>
+            </div>
+          )}
           <div className="view-content" key={`${view}-${revision}`}>
             {view === "overview" && config.data && <ControllerSetupPanel compact />}
             {view === "overview" && (
