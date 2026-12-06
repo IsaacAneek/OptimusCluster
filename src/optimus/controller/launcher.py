@@ -17,6 +17,10 @@ from optimus.protocol.generated.messages_pb2 import JobResponse, JobSubmit
 
 logger = logging.getLogger("optimus.controller.launcher")
 
+# Accepting a job checks shared storage (up to ~2 s per probe) and spawns the
+# training process, so the default 3 s request timeout is too tight on a Pi.
+SUBMIT_TIMEOUT_S = 20.0
+
 
 class DDPLauncher:
     """Dispatches PyTorch DDP training tasks to selected worker nodes."""
@@ -86,7 +90,7 @@ class DDPLauncher:
                 resume_checkpoint_path=resume_checkpoint_path,
             )
 
-            resp: JobResponse = client.submit_job(req)
+            resp: JobResponse = client.submit_job(req, timeout=SUBMIT_TIMEOUT_S)
             if not resp.accepted:
                 logger.error(
                     f"Worker {node.hostname}:{node.port} rejected job '{schedule_result.job_id}': "

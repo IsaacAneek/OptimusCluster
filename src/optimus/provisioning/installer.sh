@@ -63,7 +63,7 @@ if [ "$STAGE" = all ] || [ "$STAGE" = dependencies ]; then
   install -d -m 0755 "$WORKDIR"
   if [ -d "$SOURCE/code" ]; then cp -a "$SOURCE/code/." "$WORKDIR/"; fi
   if [ -d "$REPO_DIR/worker-code" ]; then cp -a "$REPO_DIR/worker-code/." "$WORKDIR/"; fi
-  if [ -d "$REPO_DIR/example" ]; then install -d "$WORKDIR/example"; cp -a "$REPO_DIR/example/." "$WORKDIR/example/"; fi
+  if [ -d "$REPO_DIR/examples" ]; then install -d "$WORKDIR/examples"; cp -a "$REPO_DIR/examples/." "$WORKDIR/examples/"; fi
 fi
 [ -x "$VENV/bin/python" ] || { echo 'Dependencies must be installed first.' >&2; exit 1; }
 if [ "$STAGE" = all ] || [ "$STAGE" = storage ]; then

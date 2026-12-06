@@ -1,0 +1,352 @@
+[
+  {
+    "model": "MobileNetV2",
+    "task_type": "classification",
+    "workers": 1,
+    "status": "COMPLETED",
+    "job_id": "job-650615d6",
+    "selected_hosts": [
+      "pi05.local"
+    ],
+    "epochs": 3,
+    "per_worker_batch_size": 24,
+    "global_batch_size": 24,
+    "train_samples": 600,
+    "steps_per_rank": 75,
+    "trainable_params": 2236682,
+    "pure_train_s": 52.837674659306536,
+    "job_duration_s": 60.523022174835205,
+    "end_to_end_s": 60.577982467002585,
+    "cluster_throughput_samples_s": 34.066601371204705,
+    "final_train_loss": 2.4337078666687013,
+    "restarts": 0,
+    "final_model_path": "/opt/optimus/runs/job-650615d6/final_model.pt",
+    "eval": {
+      "test_loss": 2.786703586578369,
+      "accuracy": 0.17,
+      "top5_accuracy": 0.6,
+      "macro_f1": 0.08357935300679445,
+      "map": 0.20687204208600224,
+      "test_samples": 200
+    },
+    "allreduce": {
+      "model_fp32_bytes": 8946728,
+      "model_fp32_mb": 8.946728,
+      "ring_factor": 0.0,
+      "bytes_per_step_per_rank": 0.0,
+      "total_tx_mb_per_rank": 0.0,
+      "total_rx_mb_per_rank": 0.0,
+      "total_cluster_tx_mb": 0.0,
+      "estimated_allreduce_bw_mbps": 0.0
+    },
+    "eth_deltas": {},
+    "rank_stats": [
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.5426,
+            "throughput_samples_s": 34.0,
+            "samples": 600,
+            "epoch_seconds": 17.647058823529413
+          },
+          {
+            "epoch": 2,
+            "loss": 2.5649,
+            "throughput_samples_s": 34.1,
+            "samples": 600,
+            "epoch_seconds": 17.59530791788856
+          },
+          {
+            "epoch": 3,
+            "loss": 2.4337,
+            "throughput_samples_s": 34.1,
+            "samples": 600,
+            "epoch_seconds": 17.59530791788856
+          }
+        ],
+        "pure_train_seconds": 52.837674659306536,
+        "mean_throughput_samples_s": 34.066601371204705,
+        "hostname": "pi05.local",
+        "rank": 0
+      }
+    ],
+    "timestamp_utc": "2026-12-06T14:43:38.305764+00:00",
+    "speedup_train": 1.0,
+    "efficiency_train": 1.0,
+    "speedup_job": 1.0,
+    "efficiency_job": 1.0
+  },
+  {
+    "model": "MobileNetV2",
+    "task_type": "classification",
+    "workers": 2,
+    "status": "COMPLETED",
+    "job_id": "job-bb4c8414",
+    "selected_hosts": [
+      "pi05.local",
+      "pi02.local"
+    ],
+    "epochs": 3,
+    "per_worker_batch_size": 12,
+    "global_batch_size": 24,
+    "train_samples": 600,
+    "steps_per_rank": 75,
+    "trainable_params": 2236682,
+    "pure_train_s": 45.533014484916855,
+    "job_duration_s": 53.58465361595154,
+    "end_to_end_s": 53.73964803799754,
+    "cluster_throughput_samples_s": 39.53175559233539,
+    "final_train_loss": 2.5947696781158447,
+    "restarts": 0,
+    "final_model_path": "/opt/optimus/runs/job-bb4c8414/final_model.pt",
+    "eval": {
+      "test_loss": 3.8373067378997803,
+      "accuracy": 0.095,
+      "top5_accuracy": 0.505,
+      "macro_f1": 0.029075630252100842,
+      "map": 0.12067222167914762,
+      "test_samples": 200
+    },
+    "allreduce": {
+      "model_fp32_bytes": 8946728,
+      "model_fp32_mb": 8.946728,
+      "ring_factor": 1.0,
+      "bytes_per_step_per_rank": 8946728.0,
+      "total_tx_mb_per_rank": 671.0046,
+      "total_rx_mb_per_rank": 671.0046,
+      "total_cluster_tx_mb": 1342.0092,
+      "estimated_allreduce_bw_mbps": 117.89328821570119
+    },
+    "eth_deltas": {
+      "pi02.local": {
+        "rank": 1,
+        "rx_bytes": 719966513,
+        "tx_bytes": 675088672,
+        "speed_mbps": 1000,
+        "rx_mbps_over_job": 107.48846386655364,
+        "tx_mbps_over_job": 100.78836031501883
+      }
+    },
+    "rank_stats": [
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.5268,
+            "throughput_samples_s": 19.7,
+            "samples": 300,
+            "epoch_seconds": 15.228426395939087
+          },
+          {
+            "epoch": 2,
+            "loss": 2.5621,
+            "throughput_samples_s": 19.9,
+            "samples": 300,
+            "epoch_seconds": 15.075376884422111
+          },
+          {
+            "epoch": 3,
+            "loss": 2.5948,
+            "throughput_samples_s": 19.7,
+            "samples": 300,
+            "epoch_seconds": 15.228426395939087
+          }
+        ],
+        "pure_train_seconds": 45.53222967630028,
+        "mean_throughput_samples_s": 19.76621848739496,
+        "hostname": "pi05.local",
+        "rank": 0
+      },
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.5253,
+            "throughput_samples_s": 19.8,
+            "samples": 300,
+            "epoch_seconds": 15.15151515151515
+          },
+          {
+            "epoch": 2,
+            "loss": 2.5742,
+            "throughput_samples_s": 19.9,
+            "samples": 300,
+            "epoch_seconds": 15.075376884422111
+          },
+          {
+            "epoch": 3,
+            "loss": 2.5762,
+            "throughput_samples_s": 19.6,
+            "samples": 300,
+            "epoch_seconds": 15.306122448979592
+          }
+        ],
+        "pure_train_seconds": 45.533014484916855,
+        "mean_throughput_samples_s": 19.765877796167693,
+        "hostname": "pi02.local",
+        "rank": 1
+      }
+    ],
+    "timestamp_utc": "2026-12-06T14:44:33.929424+00:00",
+    "speedup_train": 1.1604255781661328,
+    "efficiency_train": 0.5802127890830664,
+    "speedup_job": 1.1294842476469455,
+    "efficiency_job": 0.5647421238234728
+  },
+  {
+    "model": "MobileNetV2",
+    "task_type": "classification",
+    "workers": 3,
+    "status": "COMPLETED",
+    "job_id": "job-9ffc0c5a",
+    "selected_hosts": [
+      "pi05.local",
+      "pi03.local",
+      "pi02.local"
+    ],
+    "epochs": 3,
+    "per_worker_batch_size": 8,
+    "global_batch_size": 24,
+    "train_samples": 600,
+    "steps_per_rank": 75,
+    "trainable_params": 2236682,
+    "pure_train_s": 44.894991489418736,
+    "job_duration_s": 54.68139934539795,
+    "end_to_end_s": 54.73908439501247,
+    "cluster_throughput_samples_s": 40.09355922083738,
+    "final_train_loss": 2.5097458791732787,
+    "restarts": 0,
+    "final_model_path": "/opt/optimus/runs/job-9ffc0c5a/final_model.pt",
+    "eval": {
+      "test_loss": 3.6471340656280518,
+      "accuracy": 0.14,
+      "top5_accuracy": 0.52,
+      "macro_f1": 0.05507936507936508,
+      "map": 0.13497281634764066,
+      "test_samples": 200
+    },
+    "allreduce": {
+      "model_fp32_bytes": 8946728,
+      "model_fp32_mb": 8.946728,
+      "ring_factor": 1.3333333333333333,
+      "bytes_per_step_per_rank": 11928970.666666666,
+      "total_tx_mb_per_rank": 894.6728,
+      "total_rx_mb_per_rank": 894.6728,
+      "total_cluster_tx_mb": 2684.0184,
+      "estimated_allreduce_bw_mbps": 159.4249639558773
+    },
+    "eth_deltas": {
+      "pi03.local": {
+        "rank": 1,
+        "rx_bytes": 953619986,
+        "tx_bytes": 900248441,
+        "speed_mbps": 1000,
+        "rx_mbps_over_job": 139.51654455313536,
+        "tx_mbps_over_job": 131.7081789093996
+      },
+      "pi02.local": {
+        "rank": 2,
+        "rx_bytes": 953399914,
+        "tx_bytes": 900408751,
+        "speed_mbps": 1000,
+        "rx_mbps_over_job": 139.48434757169238,
+        "tx_mbps_over_job": 131.7316325886279
+      }
+    },
+    "rank_stats": [
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.4728,
+            "throughput_samples_s": 13.2,
+            "samples": 200,
+            "epoch_seconds": 15.151515151515152
+          },
+          {
+            "epoch": 2,
+            "loss": 2.529,
+            "throughput_samples_s": 13.3,
+            "samples": 200,
+            "epoch_seconds": 15.037593984962406
+          },
+          {
+            "epoch": 3,
+            "loss": 2.5097,
+            "throughput_samples_s": 13.6,
+            "samples": 200,
+            "epoch_seconds": 14.705882352941178
+          }
+        ],
+        "pure_train_seconds": 44.894991489418736,
+        "mean_throughput_samples_s": 13.364519740279125,
+        "hostname": "pi05.local",
+        "rank": 0
+      },
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.5994,
+            "throughput_samples_s": 13.2,
+            "samples": 200,
+            "epoch_seconds": 15.151515151515152
+          },
+          {
+            "epoch": 2,
+            "loss": 2.4921,
+            "throughput_samples_s": 13.3,
+            "samples": 200,
+            "epoch_seconds": 15.037593984962406
+          },
+          {
+            "epoch": 3,
+            "loss": 2.5174,
+            "throughput_samples_s": 13.6,
+            "samples": 200,
+            "epoch_seconds": 14.705882352941178
+          }
+        ],
+        "pure_train_seconds": 44.894991489418736,
+        "mean_throughput_samples_s": 13.364519740279125,
+        "hostname": "pi03.local",
+        "rank": 1
+      },
+      {
+        "epochs": [
+          {
+            "epoch": 1,
+            "loss": 2.5573,
+            "throughput_samples_s": 13.2,
+            "samples": 200,
+            "epoch_seconds": 15.151515151515152
+          },
+          {
+            "epoch": 2,
+            "loss": 2.5572,
+            "throughput_samples_s": 13.3,
+            "samples": 200,
+            "epoch_seconds": 15.037593984962406
+          },
+          {
+            "epoch": 3,
+            "loss": 2.4739,
+            "throughput_samples_s": 13.6,
+            "samples": 200,
+            "epoch_seconds": 14.705882352941178
+          }
+        ],
+        "pure_train_seconds": 44.894991489418736,
+        "mean_throughput_samples_s": 13.364519740279125,
+        "hostname": "pi02.local",
+        "rank": 2
+      }
+    ],
+    "timestamp_utc": "2026-12-06T14:45:30.172312+00:00",
+    "speedup_train": 1.1769169100245804,
+    "efficiency_train": 0.3923056366748601,
+    "speedup_job": 1.106830163444398,
+    "efficiency_job": 0.36894338781479935
+  }
+]

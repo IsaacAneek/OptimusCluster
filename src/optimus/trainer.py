@@ -90,8 +90,8 @@ class Trainer:
         trainer = Trainer(
             cluster=cluster,
             dataset=dataset,
-            model_factory="example.cifar10:build_model",      # source shipped to workers
-            dataset_factory="example.cifar10:build_dataset",  # optional
+            model_factory="workload:build_model",             # source shipped to workers
+            dataset_factory="workload:build_dataset",         # optional
             model_kwargs={"num_classes": 10},
             epochs=100,
             workers=2,

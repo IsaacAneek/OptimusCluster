@@ -149,10 +149,15 @@ def build_bundle(destination):
                         recursive=False,
                     )
         # Bundled examples make the documented example factories importable.
-        examples = package.parent.parent / "example"
+        examples = package.parent.parent / "examples"
         if examples.is_dir():
-            for path in sorted(examples.glob("*.py")):
-                archive.add(path, arcname="code/example/" + path.name, recursive=False)
+            for path in sorted(examples.rglob("*.py")):
+                if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts:
+                    archive.add(
+                        path,
+                        arcname="code/examples/" + str(path.relative_to(examples)),
+                        recursive=False,
+                    )
 
 
 PREFLIGHT = """python3 - <<'PY'

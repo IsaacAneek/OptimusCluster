@@ -1,0 +1,4 @@
+model,workers,status,job_id,selected_hosts,epochs,per_worker_batch_size,global_batch_size,trainable_params,steps_per_rank,pure_train_s,job_duration_s,end_to_end_s,cluster_throughput_samples_s,speedup_train,efficiency_train,speedup_job,efficiency_job,final_train_loss,test_loss,accuracy,map,rmse,mae,r2,model_fp32_mb,total_tx_mb_per_rank,estimated_allreduce_bw_mbps
+EfficientNet-B0,1,COMPLETED,job-33c4d026,pi05.local,3,24,24,4020358,75,66.846,74.862,74.938,26.93,1.000,100.0,1.000,100.0,3.7170,20.2580,0.1250,0.1446,—,—,—,16.0814,0.0000,0.000
+EfficientNet-B0,2,COMPLETED,job-0855f5bc,pi05.local;pi02.local,3,12,24,4020358,75,82.373,92.794,92.863,21.85,0.811,40.6,0.807,40.3,3.3595,9.4300,0.1200,0.1951,—,—,—,16.0814,1206.1074,117.135
+EfficientNet-B0,3,COMPLETED,job-e92e6f44,pi05.local;pi02.local;pi03.local,3,8,24,4020358,75,70.868,80.893,80.951,25.40,0.943,31.4,0.925,30.8,3.4616,12.6297,0.1050,0.1354,—,—,—,16.0814,1608.1432,181.536

@@ -64,7 +64,7 @@ optimus dashboard
 # 4. dashboard: LAN discovery → Scan LAN → select Pis → Configure selected
 ```
 
-Then run an example from any directory: `python example/train_cifar10.py --epochs 3 --workers 2`.
+Then run an example from any directory: `python examples/ResNet-18/train.py --workers 2`.
 The config is found automatically, the dataset is downloaded to a local cache and copied to shared storage, and the example's model code is shipped to the workers with the job.
 
 A second developer PC joins the same Pis with an invite instead of a new setup: **LAN discovery → Share this cluster → Create invite token** on the first PC, then **Join cluster** (or `optimus join <token>`) and **Prepare this PC** on the second.
@@ -211,7 +211,7 @@ optimus sync --user pi                 # update the optimus package on workers +
 
 `--subnet` is an explicit scan target; `--merge` retains unseen workers; `--output` writes another file; `--no-verify` explicitly trusts open daemon ports. The dashboard generator always verifies worker authentication before enrollment.
 
-`config.yaml` contains the cluster secret, is written with owner-only permissions, and is git-ignored. `example/config.yaml` documents the schema.
+`config.yaml` contains the cluster secret, is written with owner-only permissions, and is git-ignored. `examples/config.yaml` documents the schema.
 
 ### Check it works
 
@@ -235,52 +235,31 @@ From the repository root on the controller, with your virtual environment activa
 optimus doctor
 
 # 2. Run ResNet-18 across 2 Pis on real CIFAR-10:
-#    - Downloads 1,000 real CIFAR-10 images (100/class) into ~/.cache/optimus/datasets/cifar10
-#    - Copies them to /opt/optimus/datasets/cifar10/v1 and writes manifest.json (SHA-256 per file)
+#    - Downloads real CIFAR-10 into ~/.cache/optimus/downloads/cifar10.tgz and examples/ResNet-18/data/
+#    - Copies them to /opt/optimus/datasets/examples_resnet18_cifar10/v1 and writes manifest.json
 #    - Checks every worker (reachability, PyTorch version, storage, daemon version) before starting
-#    - Ships example/*.py to the workers with the job
-#    - Pre-warms every worker's local cache (/opt/optimus/cache/files/cifar10/v1) over NFS
+#    - Ships examples/ResNet-18/*.py to the workers with the job
+#    - Pre-warms every worker's local cache over NFS
 #    - Launches 2-node PyTorch DDP over Gloo and loads final weights back onto the controller
-python example/train_resnet.py --warm-cache --epochs 3 --workers 2 --batch-size 32
+python examples/ResNet-18/train.py --workers 2
+
+# Or run the full 1 / 2 / 3-worker benchmark and regenerate REPORT.md:
+python examples/ResNet-18/run.py
 ```
 
-Typical terminal output:
+Bundled model examples under `examples/`:
 
-```text
-CIFAR-10 dataset already prepared in '/opt/optimus/datasets/cifar10/v1' (1000 images).
-
---- Worker Health and Availability ---
-Worker ID            Hostname           Status       CPU%    RAM (MB)       Disk Avail  Temp(C)  Jobs
-------------------------------------------------------------------------------------------------------
-worker-pi02          pi02.local         AVAILABLE    0.0%    7185/8063      11 GB       51.8     0
-worker-pi03          pi03.local         AVAILABLE    0.0%    7232/8051      10 GB       50.7     0
---------------------------------------
-
-Pre-warming worker caches for cifar10:v1...
-  pi02.local: 1000 files cached (2,268,270 bytes)
-  pi03.local: 1000 files cached (2,268,270 bytes)
-Starting ResNet-18 distributed training across 2 workers for 3 epochs...
-... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 1, step 16, loss 2.5261, checkpoint=checkpoint-0000
-... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 2, step 32, loss 2.1638, checkpoint=checkpoint-0001
-... [INFO] optimus.controller.job_manager: Job 'job-370ebb2c' progress: epoch 3, step 48, loss 1.9004, checkpoint=checkpoint-0002
-
---- Training Job Completed Successfully ---
-Job ID: job-370ebb2c
-Final Epoch: 3
-Final Loss: 1.9004
-Model Artifact: /opt/optimus/runs/job-370ebb2c/final_model.pt
--------------------------------------------
-Final model weights loaded into controller model instance!
-```
-
-Other bundled examples:
-
-| Script | What it shows |
+| Folder | Model / Dataset |
 |---|---|
-| `example/train_resnet.py` | ResNet-18 on real CIFAR-10 with `--warm-cache`, NFS export, and worker caching |
-| `example/train_cifar10.py` | 4-layer ConvNet on real CIFAR-10 with custom model and dataset factories |
-| `example/raw_ddp_minimal.py` | Bare PyTorch DDP, for comparison |
-| `example/evaluate_performance.py` | Cache and scaling benchmark |
+| `examples/LinearRegression/` | PyTorch `nn.Linear(5, 1)` on UCI Airfoil Self-Noise |
+| `examples/LinearSVR/` | PyTorch `nn.Linear(11, 1)` (`L1Loss`) on UCI Wine Quality White |
+| `examples/LogisticRegression/` | PyTorch `nn.Linear(30, 2)` on UCI Breast Cancer WDBC |
+| `examples/RandForest/` | Local CART Random Forest baseline & DDP compatibility report |
+| `examples/ShuffleNetV2/` | `shufflenet_v2_x1_0` on CIFAR-10 |
+| `examples/MobileNetV2/` | `mobilenet_v2` on Imagewoof-160 |
+| `examples/EfficientNet-B0/` | `efficientnet_b0` on Imagenette-160 |
+| `examples/ResNet-18/` | `resnet18` on CIFAR-10 |
+| `examples/ResNet-50/` | `resnet50` on Imagenette-160 |
 
 ### Write your own job
 
@@ -524,7 +503,7 @@ Advanced experiment comparison, validation metrics, and job submission/resume fo
 pip install -e . && pytest -q
 ```
 
-Benchmarks on two Pi 5 nodes (`python example/evaluate_performance.py`): ResNet-18 on Gloo CPU reached 70.9 samples/s on 1 worker and 129.0 on 2, about 91% scaling efficiency.
+See each model folder's `REPORT.md` under `examples/` for real-cluster 1-worker vs. 2-worker scaling benchmarks over 1 Gbps Ethernet.
 
 <div align="center">
 

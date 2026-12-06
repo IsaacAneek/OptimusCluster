@@ -18,7 +18,7 @@ def test_launcher_passes_mdns_hostname_instead_of_hardcoded_ip():
     submitted = []
 
     class _Client:
-        def submit_job(self, req):
+        def submit_job(self, req, timeout=None):
             submitted.append(req)
             return JobResponse(job_id=req.job_id, accepted=True)
 

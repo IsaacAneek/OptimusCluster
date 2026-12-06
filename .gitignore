@@ -41,10 +41,10 @@ coverage.xml
 /config.yaml
 
 # Runtime logs, training output, and local cache databases
+examples/*/data/
 logs/*
 !logs/.gitkeep
 runs/*
-!runs/evaluation_results.csv
 *.log
 *.db
 *.db-wal

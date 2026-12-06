@@ -1,0 +1,59 @@
+{
+  "baseline": {
+    "train_s": 0.6046311349928146,
+    "train_samples": 1278,
+    "test_samples": 321,
+    "throughput_samples_s": 2113.6853959979876,
+    "train_mse": 0.2992706000804901,
+    "test_mse": 0.4312606155872345,
+    "rmse": 0.656704359348432,
+    "mae": 0.5169715881347656,
+    "r2": 0.39797972317743036,
+    "n_trees": 20,
+    "max_depth": 6
+  },
+  "rows": [
+    {
+      "workers": 1,
+      "mode": "Local single-node NumPy CART baseline",
+      "status": "COMPLETED (local)",
+      "train_s": 0.6046,
+      "throughput_samples_s": 2113.7,
+      "train_mse": 0.2993,
+      "test_mse": 0.4313,
+      "rmse": 0.6567,
+      "mae": 0.517,
+      "r2": 0.398,
+      "allreduce_mb": 0.0,
+      "allreduce_bw_mbps": 0.0
+    },
+    {
+      "workers": 2,
+      "mode": "Optimus PyTorch DDP / Gloo",
+      "status": "INCOMPATIBLE (tree ensemble)",
+      "train_s": null,
+      "throughput_samples_s": null,
+      "train_mse": null,
+      "test_mse": null,
+      "rmse": null,
+      "mae": null,
+      "r2": null,
+      "allreduce_mb": null,
+      "allreduce_bw_mbps": null
+    },
+    {
+      "workers": 3,
+      "mode": "Optimus PyTorch DDP / Gloo",
+      "status": "INCOMPATIBLE (tree ensemble)",
+      "train_s": null,
+      "throughput_samples_s": null,
+      "train_mse": null,
+      "test_mse": null,
+      "rmse": null,
+      "mae": null,
+      "r2": null,
+      "allreduce_mb": null,
+      "allreduce_bw_mbps": null
+    }
+  ]
+}

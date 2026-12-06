@@ -1,0 +1,4 @@
+workers,mode,status,train_s,throughput_samples_s,train_mse,test_mse,rmse,mae,r2,allreduce_mb,allreduce_bw_mbps
+1,Local single-node NumPy CART baseline,COMPLETED (local),0.6046,2113.7,0.2993,0.4313,0.6567,0.517,0.398,0.0,0.0
+2,Optimus PyTorch DDP / Gloo,INCOMPATIBLE (tree ensemble),,,,,,,,,
+3,Optimus PyTorch DDP / Gloo,INCOMPATIBLE (tree ensemble),,,,,,,,,

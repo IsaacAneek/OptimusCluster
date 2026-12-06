@@ -1,0 +1,4 @@
+model,workers,status,job_id,selected_hosts,epochs,per_worker_batch_size,global_batch_size,trainable_params,steps_per_rank,pure_train_s,job_duration_s,end_to_end_s,cluster_throughput_samples_s,speedup_train,efficiency_train,speedup_job,efficiency_job,final_train_loss,test_loss,accuracy,map,rmse,mae,r2,model_fp32_mb,total_tx_mb_per_rank,estimated_allreduce_bw_mbps
+ShuffleNetV2,1,COMPLETED,job-846cd77c,pi05.local,3,36,36,1263854,75,14.738,22.277,22.335,183.20,1.000,100.0,1.000,100.0,2.3262,2.6335,0.2150,0.1819,—,—,—,5.0554,0.0000,0.000
+ShuffleNetV2,2,COMPLETED,job-d4dab7da,pi05.local;pi02.local,3,18,36,1263854,75,21.012,30.327,30.372,128.50,0.701,35.1,0.735,36.7,2.3511,2.3390,0.1900,0.2296,—,—,—,5.0554,379.1562,144.361
+ShuffleNetV2,3,COMPLETED,job-2848f31d,pi05.local;pi02.local;pi03.local,3,12,36,1263854,75,21.705,32.407,32.455,124.40,0.679,22.6,0.687,22.9,2.4046,2.2360,0.2150,0.2474,—,—,—,5.0554,505.5416,186.335

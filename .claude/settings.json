@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "humanizer-blader@anthropic-plugin-directory": true,
+    "humanizer-adelaidasofia@anthropic-plugin-directory": true
+  }
+}

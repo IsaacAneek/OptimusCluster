@@ -1,0 +1,4 @@
+model,workers,status,job_id,selected_hosts,epochs,per_worker_batch_size,global_batch_size,trainable_params,steps_per_rank,pure_train_s,job_duration_s,end_to_end_s,cluster_throughput_samples_s,speedup_train,efficiency_train,speedup_job,efficiency_job,final_train_loss,test_loss,accuracy,map,rmse,mae,r2,model_fp32_mb,total_tx_mb_per_rank,estimated_allreduce_bw_mbps
+LogisticRegression,1,COMPLETED,job-f64b5b48,pi05.local,30,30,30,62,450,0.511,12.077,12.096,26408.08,1.000,100.0,1.000,100.0,0.0620,0.0238,0.9916,1.0000,—,—,—,0.0002,0.0000,0.000
+LogisticRegression,2,COMPLETED,job-cebd0d4e,pi05.local;pi02.local,30,15,30,62,450,1.379,6.105,6.117,9786.18,0.371,18.5,1.978,98.9,0.0732,0.0223,0.9916,1.0000,—,—,—,0.0002,0.1116,0.647
+LogisticRegression,3,COMPLETED,job-f8b37a8a,pi05.local;pi02.local;pi03.local,30,10,30,62,450,2.286,8.132,8.143,5904.80,0.224,7.5,1.485,49.5,0.0451,0.0242,0.9916,1.0000,—,—,—,0.0002,0.1488,0.521

@@ -1,0 +1,4 @@
+model,workers,status,job_id,selected_hosts,epochs,per_worker_batch_size,global_batch_size,trainable_params,steps_per_rank,pure_train_s,job_duration_s,end_to_end_s,cluster_throughput_samples_s,speedup_train,efficiency_train,speedup_job,efficiency_job,final_train_loss,test_loss,accuracy,map,rmse,mae,r2,model_fp32_mb,total_tx_mb_per_rank,estimated_allreduce_bw_mbps
+LinearRegression,1,COMPLETED,job-42b970ee,pi05.local,30,60,60,6,600,0.724,6.060,6.135,49694.34,1.000,100.0,1.000,100.0,0.4987,0.4840,—,—,0.6957,0.5354,0.4841,0.0000,0.0000,0.000
+LinearRegression,2,COMPLETED,job-0722e553,pi05.local;pi03.local,30,30,60,6,600,0.948,6.089,6.100,37980.17,0.764,38.2,0.995,49.8,0.5032,0.4832,—,—,0.6951,0.5353,0.4849,0.0000,0.0144,0.122
+LinearRegression,3,COMPLETED,job-9cd15677,pi05.local;pi03.local;pi02.local,30,20,60,6,600,1.552,8.130,8.141,23199.99,0.467,15.6,0.745,24.8,0.4237,0.4839,—,—,0.6956,0.5349,0.4842,0.0000,0.0192,0.099

@@ -1,0 +1,4 @@
+model,workers,status,job_id,selected_hosts,epochs,per_worker_batch_size,global_batch_size,trainable_params,steps_per_rank,pure_train_s,job_duration_s,end_to_end_s,cluster_throughput_samples_s,speedup_train,efficiency_train,speedup_job,efficiency_job,final_train_loss,test_loss,accuracy,map,rmse,mae,r2,model_fp32_mb,total_tx_mb_per_rank,estimated_allreduce_bw_mbps
+ResNet-18,1,COMPLETED,job-2b976168,pi05.local,3,36,36,11181642,75,120.911,131.280,131.612,22.33,1.000,100.0,1.000,100.0,1.8391,2.2659,0.3350,0.3535,—,—,—,44.7266,0.0000,0.000
+ResNet-18,2,COMPLETED,job-4ce5b5a6,pi05.local;pi02.local,3,18,36,11181642,75,104.651,115.553,115.678,25.80,1.155,57.8,1.136,56.8,2.0809,3.1369,0.2650,0.2982,—,—,—,44.7266,3354.4926,256.432
+ResNet-18,3,COMPLETED,job-457473a0,pi05.local;pi02.local;pi03.local,3,12,36,11181642,75,93.757,110.929,111.017,28.80,1.290,43.0,1.183,39.4,2.3166,2.4054,0.1900,0.2635,—,—,—,44.7266,4472.6568,381.639

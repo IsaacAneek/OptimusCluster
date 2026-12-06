@@ -206,7 +206,7 @@ def sync_worker_code(
     repo_root: Optional[str] = None,
     timeout: int = 120,
 ) -> List[Dict[str, Any]]:
-    """Fast code-only sync of worker-code/, example/, and optionally the optimus package."""
+    """Fast code-only sync of worker-code/, examples/, and optionally the optimus package."""
     cfg = cluster.config
     root = Path(repo_root) if repo_root else Path(cluster.config_path).resolve().parent
     targets = [w for w in cfg.workers if w.enabled and (not hostnames or w.hostname in hostnames)]
@@ -227,16 +227,16 @@ def sync_worker_code(
                     tar.add(root / "README.md", arcname="README.md")
                 tar.add(root / "src", arcname="src")
                 included_paths.append("optimus package")
-            if (root / "example").is_dir():
-                tar.add(root / "example", arcname="example")
-                included_paths.append("example/")
+            if (root / "examples").is_dir():
+                tar.add(root / "examples", arcname="examples")
+                included_paths.append("examples/")
             if (root / "worker-code").is_dir():
                 tar.add(root / "worker-code", arcname="worker-code")
                 included_paths.append("worker-code/")
 
         if not included_paths:
             raise FileNotFoundError(
-                f"Nothing to sync under '{root}' (expected src/, example/, or worker-code/)."
+                f"Nothing to sync under '{root}' (expected src/, examples/, or worker-code/)."
             )
 
         steps = [
@@ -249,9 +249,9 @@ def sync_worker_code(
                 f"sudo {venv_python} -m pip install --no-cache-dir --disable-pip-version-check --no-deps --force-reinstall /tmp/optimus-sync"
             )
         steps.append(f"sudo install -d -m 0755 {code_dir}")
-        if "example/" in included_paths:
+        if "examples/" in included_paths:
             steps.append(
-                f"sudo install -d -m 0755 {code_dir}/example && sudo cp -a /tmp/optimus-sync/example/. {code_dir}/example/"
+                f"sudo install -d -m 0755 {code_dir}/examples && sudo cp -a /tmp/optimus-sync/examples/. {code_dir}/examples/"
             )
         if "worker-code/" in included_paths:
             steps.append(f"sudo cp -a /tmp/optimus-sync/worker-code/. {code_dir}/")

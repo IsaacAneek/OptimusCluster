@@ -24,8 +24,10 @@ from optimus.training.factories import (
 )
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+for _p in (REPO_ROOT, TEST_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def _free_port() -> int:
@@ -83,16 +85,16 @@ def test_legacy_aliases():
     assert model_factory_path_from_name("default") == factories.DEFAULT_MODEL_FACTORY
     assert model_factory_path_from_name("resnet18") == "torchvision.models:resnet18"
     assert model_factory_path_from_name("pkg.mod:fn") == "pkg.mod:fn"
-    with pytest.raises(FactoryResolutionError, match="example.cifar10:build_model"):
+    with pytest.raises(FactoryResolutionError, match="workload:build_model"):
         model_factory_path_from_name("cifar10_cnn")
     with pytest.raises(FactoryResolutionError, match="Unknown model"):
         model_factory_path_from_name("vgg")
 
 
 def test_factory_path_of():
-    from example.cifar10 import build_model
+    from sample_factories import build_model
 
-    assert factory_path_of(build_model) == "example.cifar10:build_model"
+    assert factory_path_of(build_model) == "sample_factories:build_model"
     with pytest.raises(FactoryResolutionError, match="lambda or nested"):
         factory_path_of(lambda: None)
 
@@ -106,27 +108,27 @@ def test_accepts_kwarg():
 # --- Trainer ----------------------------------------------------------------
 
 def test_trainer_packages_factory_paths(tmp_path):
-    from example.cifar10 import build_model
+    from sample_factories import build_model
 
     trainer = Trainer(
         cluster=_stub_cluster(tmp_path),
         dataset=SimpleNamespace(num_samples=40),
         model_factory=build_model,  # callable -> converted to import path
-        dataset_factory="example.cifar10:build_dataset",
+        dataset_factory="sample_factories:build_dataset",
         model_kwargs={"num_classes": 7},
         dataset_kwargs={"synthetic_samples": 12},
         workers=1,
     )
     args = trainer.build_training_args()
     json.dumps(args)  # must be JSON-serializable
-    assert args["model_factory"] == "example.cifar10:build_model"
-    assert args["dataset_factory"] == "example.cifar10:build_dataset"
+    assert args["model_factory"] == "sample_factories:build_model"
+    assert args["dataset_factory"] == "sample_factories:build_dataset"
     assert args["model_kwargs"] == {"num_classes": 7}
     assert args["dataset_kwargs"] == {"synthetic_samples": 12}
     assert args["num_classes"] == 7
     assert "model" not in args
     # Model is built locally from the factory when not supplied.
-    assert trainer.model.__class__.__name__ == "CIFAR10ConvNet"
+    assert trainer.model.__class__.__name__ == "SampleConvNet"
     assert trainer.model.num_classes == 7
 
 
@@ -219,6 +221,7 @@ def _run_worker(tmp_path, training_args):
         OPTIMUS_DATASET_VERSION="v0",
         OPTIMUS_CHECKPOINT_DIR=str(tmp_path / "ckpt"),
         GLOO_SOCKET_IFNAME="lo",
+        PYTHONPATH=TEST_DIR + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""),
     )
     training_args = {"logs_dir": str(tmp_path / "logs"), **training_args}
     os.makedirs(training_args["logs_dir"], exist_ok=True)
@@ -236,8 +239,8 @@ def test_worker_trains_with_example_factories(tmp_path):
     proc = _run_worker(
         tmp_path,
         {
-            "model_factory": "example.cifar10:build_model",
-            "dataset_factory": "example.cifar10:build_dataset",
+            "model_factory": "sample_factories:build_model",
+            "dataset_factory": "sample_factories:build_dataset",
             "model_kwargs": {"num_classes": 10},
             "dataset_kwargs": {"synthetic_samples": 16},
             "allow_synthetic_data": True,
@@ -247,7 +250,7 @@ def test_worker_trains_with_example_factories(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = proc.stdout + proc.stderr
-    assert "example.cifar10:build_model" in out
+    assert "sample_factories:build_model" in out
     assert "Training completed successfully" in out
     assert "Formatting field not found in record" not in out
     assert "Initializing PyTorch DDP process" in out

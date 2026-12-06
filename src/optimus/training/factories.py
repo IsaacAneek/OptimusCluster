@@ -103,7 +103,7 @@ def model_factory_path_from_name(name: Optional[str]) -> str:
     if name in _REMOVED_MODEL_ALIASES:
         raise FactoryResolutionError(
             f"Built-in model {name!r} was moved out of Optimus. Pass "
-            "model_factory='example.cifar10:build_model' (or your own 'module:function')."
+            "model_factory='workload:build_model' (or your own 'module:function')."
         )
     raise FactoryResolutionError(
         f"Unknown model {name!r}. Use one of {sorted(LEGACY_MODEL_ALIASES)} or a "
