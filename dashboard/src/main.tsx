@@ -1,4 +1,4 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -9,6 +9,8 @@ import {
   LayoutDashboard,
   Network,
   RefreshCw,
+  Radar,
+  Settings2,
   Server,
   Terminal,
 } from "lucide-react";
@@ -79,8 +81,12 @@ export function App() {
   const [configMessage, setConfigMessage] = useState("");
   const overview = usePoll<Overview>("/api/overview", 1000);
   const config = usePoll<{ generated_this_session: boolean }>("/api/config", 10000);
-  const needsConfig = !config.data?.generated_this_session && !configMessage;
+  const needsConfig = !!config.data && !config.data.generated_this_session && !configMessage;
+  const connectionState = overview.error ? "offline" : overview.data ? "connected" : "connecting";
   const current = navigation.find((n) => n.id === view)!;
+  useLayoutEffect(() => {
+    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [view]);
   async function refresh() {
     setProbing(true);
     setActionError("");
@@ -122,6 +128,7 @@ export function App() {
   }
   return (
     <div className="shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <aside className="sidebar">
         <a
           className="brand"
@@ -132,7 +139,7 @@ export function App() {
           }}
         >
           <span className="brand-symbol">
-            <Boxes size={25} />
+            <Boxes size={25} aria-hidden="true" />
           </span>
           <span>
             optimus<small>CLUSTER CONSOLE</small>
@@ -143,7 +150,7 @@ export function App() {
             <Terminal size={17} />
           </span>
           <div>
-            <strong>Development cluster</strong>
+            <strong>Local cluster</strong>
             <small>{overview.data?.controller_hostname || "Connecting…"}</small>
           </div>
           <span className="mvp">MVP</span>
@@ -157,7 +164,7 @@ export function App() {
               className={view === n.id ? "active" : ""}
               onClick={() => setView(n.id)}
             >
-              <n.icon size={19} />
+              <n.icon size={19} aria-hidden="true" />
               {n.label}
               {view === n.id && (
                 <ChevronRight size={15} className="nav-chevron" />
@@ -167,8 +174,8 @@ export function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="connection">
-            <i className={overview.error ? "offline" : ""} />
-            {overview.error ? "Controller unreachable" : "Controller connected"}
+            <i className={connectionState} />
+            {connectionState === "offline" ? "Controller unreachable" : connectionState === "connected" ? "Controller connected" : "Connecting to controller…"}
           </div>
           <p>
             Small machines.
@@ -194,37 +201,39 @@ export function App() {
                   : "Connecting…"}
             </span>
             <button
-              className={`button primary ${needsConfig ? "generate-highlight" : ""}`}
+              className={`button ${needsConfig ? "primary generate-highlight" : "secondary"}`}
               onClick={generateConfig}
+              aria-busy={generating}
               disabled={generating || probing}
               title="Rescan the current LAN, detect routes, regenerate config.yaml, and reload backend settings"
             >
-              <RefreshCw size={15} className={generating ? "spin" : ""} />
+              {generating ? <RefreshCw size={16} className="spin" aria-hidden="true" /> : <Settings2 size={16} aria-hidden="true" />}
               {generating ? "Generating…" : "Generate config.yaml"}
             </button>
             <button
               title="Probe configured workers and refresh dashboard data; does not scan the LAN or rewrite config.yaml"
               className="button secondary"
               onClick={refresh}
+              aria-busy={probing}
               disabled={probing || generating}
             >
-              <RefreshCw size={15} className={probing ? "spin" : ""} />
+              {probing ? <RefreshCw size={16} className="spin" aria-hidden="true" /> : <Radar size={16} aria-hidden="true" />}
               {probing ? "Probing…" : "Probe Nodes"}
             </button>
           </div>
         </header>
-        <main id="main">
-          <div className="page-title">
+        <main id="main" tabIndex={-1}>
+          <div className="page-title" key={view}>
             <div>
               <div className="eyebrow">
-                OPTIMUS / {current.id.toUpperCase()}
+                CLUSTER WORKSPACE
               </div>
               <h1>{current.label}</h1>
               <p>{current.description}</p>
             </div>
-            <span className="live-label">
+            <span className={`live-label ${connectionState}`}>
               <i />
-              Auto refresh
+              {overview.error ? "Updates unavailable" : overview.data ? "Live updates" : "Connecting…"}
             </span>
           </div>
           {actionError && (
@@ -233,8 +242,8 @@ export function App() {
             </div>
           )}
           {configMessage && <Notice tone="success">{configMessage}</Notice>}
-          {needsConfig && <div className="setup-guide"><Network size={20} /><div><strong>Start with Generate config.yaml</strong><p>Detect your LAN and use this PC as the default NFS server. Discovery runs only when you request it.</p></div></div>}
-          <div key={`${view}-${revision}`}>
+          {needsConfig && <div className="setup-guide"><span className="setup-number">01</span><div><strong>Start with Generate config.yaml</strong><p>Detect your network, then discover and connect your workers.</p></div><span className="setup-caption">CLUSTER SETUP</span></div>}
+          <div className="view-content" key={`${view}-${revision}`}>
             {view === "overview" && (
               <OverviewView overview={overview} navigate={setView} />
             )}

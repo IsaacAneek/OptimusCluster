@@ -34,6 +34,8 @@ import {
   Notice,
   Panel,
   Table,
+  Spinner,
+  ClusterTopology,
 } from "./ui";
 
 type OverviewPoll = ReturnType<typeof usePoll<Overview>>;
@@ -47,6 +49,7 @@ export function OverviewView({
   const workers = usePoll<Worker[]>("/api/workers", 1000);
   const jobs = usePoll<Observations>("/api/jobs/observations");
   const o = overview.data;
+  const unverified = workers.data?.filter(w => w.status === "UNKNOWN").length ?? 0;
   return (
     <>
       <LoadState {...overview} retry={overview.refresh} />
@@ -70,19 +73,19 @@ export function OverviewView({
                 ).length
               : "—"
           }
-          detail="Observed across configured workers"
+          detail="Currently active across the cluster"
           icon={<Activity size={19} />}
         />
         <Metric
           label="Local dataset cache"
           value={o ? bytes(o.total_cached_bytes) : "—"}
-          detail="Registered files on worker disks"
+          detail="Cached on worker disks"
           icon={<Database size={19} />}
         />
         <Metric
-          label="Workers unavailable"
-          value={o?.unavailable_workers ?? "—"}
-          detail="Check connectivity and daemon status"
+          label="Needs attention"
+          value={o ? o.unavailable_workers + unverified : "—"}
+          detail={unverified ? `${unverified} awaiting first probe` : o?.unavailable_workers ? "Check worker connectivity" : "No worker failures reported"}
           icon={<Network size={19} />}
         />
       </div>
@@ -97,10 +100,18 @@ export function OverviewView({
           }
         >
           <LoadState {...workers} retry={workers.refresh} />
+          {!!workers.data?.length && <ClusterTopology statuses={workers.data.map(w => w.status)} />}
           {workers.data?.length ? (
-            <div className="node-grid">
+            <div className="worker-list">
               {workers.data.map((w) => (
-                <NodeCard key={w.hostname} worker={w} />
+                <article className="worker-row" key={w.hostname}>
+                  <span className="node-icon"><Server size={19} aria-hidden="true" /></span>
+                  <div className="worker-identity"><h3>{w.hostname}</h3><code>{w.worker_id}</code></div>
+                  <div className="worker-summary numeric">
+                    {["UNKNOWN", "UNAVAILABLE"].includes(w.status) ? <span className="unverified">{w.status === "UNKNOWN" ? "Awaiting first probe" : "Worker unreachable"}</span> : <><span>CPU<strong>{number(w.cpu_percent)}%</strong></span><span>Free RAM<strong>{number(w.ram_available_mb / 1024)} GB</strong></span></>}
+                  </div>
+                  <Badge status={w.status} />
+                </article>
               ))}
             </div>
           ) : (
@@ -110,6 +121,7 @@ export function OverviewView({
               </Empty>
             )
           )}
+          {!!unverified && <p className="worker-list-note">Use <strong>Probe Nodes</strong> to check connectivity and load resource usage.</p>}
         </Panel>
         <Panel
           title="Cluster readiness"
@@ -117,7 +129,7 @@ export function OverviewView({
         >
           <ul className="readiness">
             <li>
-              <Check size={18} />
+              {o && !overview.error ? <Check size={18} /> : <Activity size={18} />}
               <div>
                 <strong>Controller</strong>
                 <span>{o?.controller_hostname || "Connecting…"}</span>
@@ -130,7 +142,7 @@ export function OverviewView({
                 <span>
                   {o?.unavailable_workers
                     ? `${o.unavailable_workers} need attention`
-                    : "No unavailable workers reported"}
+                    : unverified ? `${unverified} awaiting first probe` : o?.total_workers === 0 ? "Discover workers to get started" : "No unavailable workers reported"}
                 </span>
               </div>
             </li>
@@ -214,8 +226,8 @@ function NodeCard({ worker: w }: { worker: Worker }) {
         </div>
         <Badge status={w.status} />
       </div>
-      {w.status === "UNKNOWN" ? (
-        <p className="muted inset">Awaiting probe data. Click Probe Nodes to start live monitoring.</p>
+      {["UNKNOWN", "UNAVAILABLE"].includes(w.status) ? (
+        <p className="muted">{w.status === "UNKNOWN" ? "Awaiting probe data. Click Probe Nodes to start live monitoring." : "Worker unreachable. Check its network connection and daemon, then probe again."}</p>
       ) : <>
       <Meter value={w.cpu_percent} label="CPU utilization" />
       <Meter
@@ -313,7 +325,7 @@ export function NodesView() {
         title="Training nodes"
         description="CPU, memory, temperature, and worker availability"
         action={<div className="node-actions">
-          <button className="button primary" disabled={syncing || maintenance.busy || !names.length} onClick={() => syncCode(targets)}>{syncing ? "Syncing code…" : targets.length ? `Sync Code (${targets.length})` : "Sync Code to All"}</button>
+          <button className="button primary" aria-busy={syncing} disabled={syncing || maintenance.busy || !names.length} onClick={() => syncCode(targets)}>{syncing && <Spinner />}{syncing ? "Syncing code…" : targets.length ? `Sync Code (${targets.length})` : "Sync Code to All"}</button>
           <button className="button secondary" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("reinitialize", targets)}>{targets.length ? `Re-initialize Selected Nodes (${targets.length})` : "Re-initialize All Nodes"}</button>
           <button className="button danger" disabled={syncing || maintenance.busy || !names.length} onClick={() => maintenance.open("uninstall", targets)}>{targets.length ? `Uninstall Selected Nodes (${targets.length})` : "Uninstall All Nodes"}</button>
         </div>}
@@ -481,7 +493,7 @@ export function JobsView() {
             </option>
           ))}
         </select>
-        <span>{visible.length} jobs</span>
+        <span>{visible.length} {visible.length === 1 ? "job" : "jobs"}</span>
       </div>
       <Panel
         title="Training runs"
@@ -498,8 +510,7 @@ export function JobsView() {
                   : "No training runs found"
               }
             >
-              Launch a job from the Optimus Python SDK. This controller reads
-              its configured runs directory and queries all workers.
+              {query || status !== "all" ? <>Try a different job ID or status. <button className="text-button" onClick={() => { setQuery(""); setStatus("all"); }}>Clear filters</button></> : "Launch a job from the Optimus Python SDK. This controller reads its configured runs directory and queries all workers."}
             </Empty>
           )
         )}
@@ -574,6 +585,7 @@ function JobDetail({ job: j, refresh }: { job: Job; refresh: () => void }) {
         <Notice>
           Stop all ranks for this job?{" "}
           <button className="button danger" disabled={busy} onClick={stop}>
+            {busy && <Spinner />}
             {busy ? "Requesting…" : "Confirm stop"}
           </button>{" "}
           <button className="text-button" onClick={() => setConfirm(false)}>
@@ -869,7 +881,7 @@ export function StorageView() {
             disabled={busyAction !== ""}
             onClick={() => remountStale(staleNodes.map((n) => n.hostname))}
           >
-            {busyAction === "remount" ? "Remounting…" : "Remount Stale Shares"}
+            {busyAction === "remount" && <Spinner />}{busyAction === "remount" ? "Remounting…" : "Remount Stale Shares"}
           </button>
         </Notice>
       )}
@@ -984,21 +996,22 @@ export function StorageView() {
                           disabled={busyAction !== "" || d.files === 0}
                           onClick={() => warmDataset(d.dataset_id, d.version)}
                         >
-                          {busyAction === `warm:${key}` ? "Warming…" : "Warm Cache"}
+                          {busyAction === `warm:${key}` && <Spinner />}{busyAction === `warm:${key}` ? "Warming…" : "Warm Cache"}
                         </button>
                         <button
                           className="button secondary"
                           disabled={busyAction !== "" || d.files === 0}
                           onClick={() => rehashDataset(d.dataset_id, d.version)}
                         >
-                          {busyAction === `rehash:${key}` ? "Rehashing…" : "Rehash"}
+                          {busyAction === `rehash:${key}` && <Spinner />}{busyAction === `rehash:${key}` ? "Rehashing…" : "Rehash"}
                         </button>
                         <button
                           className="button danger"
                           disabled={busyAction !== ""}
                           onClick={() => deleteDataset(d.dataset_id, d.version)}
                         >
-                          Delete
+                          {busyAction === `delete:${key}` && <Spinner />}
+                          {busyAction === `delete:${key}` ? "Deleting…" : "Delete"}
                         </button>
                       </div>
                     </td>

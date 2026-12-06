@@ -68,6 +68,8 @@ Thumbs.db
 
 # Controller-local onboarding host trust
 /.optimus/
-/report
-/report-short
-/output
+# Generated reports and exports
+/report/
+/report-short/
+/reports/
+/output/

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Circle, CircleDot, LoaderCircle, XCircle, Network, Search, ShieldCheck, Square } from "lucide-react";
 import { api, usePoll } from "./api";
 import { LogConsole } from "./monitoring";
-import { Badge, Empty, LoadState, Modal, Notice, Panel, Table } from "./ui";
+import { Badge, Empty, LoadState, Modal, Notice, Panel, Spinner, Table } from "./ui";
 
 type Candidate = {
   ip: string;
@@ -132,7 +132,7 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
           onClick={scan}
           disabled={busy || !!poll.data?.active_operation}
         >
-          <Search size={17} />
+          {busy ? <Spinner /> : <Search size={17} />}
           {busy ? "Working…" : "Scan LAN"}
         </button>
       </div>
@@ -155,6 +155,7 @@ export function DiscoveryView({ onScan }: { onScan: () => void }) {
             onClick={inspect}
             disabled={!selected.length || busy || !!poll.data?.active_operation}
           >
+            {busy && <Spinner />}
             Configure selected ({selected.length})
           </button>
         }
@@ -452,7 +453,7 @@ export function ConnectionForm({
           className="button primary"
           disabled={blocked || busy || !!maintenance && confirmation !== maintenance.confirmation}
         >
-          {busy ? "Starting…" : maintenance ? maintenance.action === "uninstall" ? "Approve and uninstall" : "Approve and re-initialize" : "Install and configure workers"}
+          {busy && <Spinner />}{busy ? "Starting…" : maintenance ? maintenance.action === "uninstall" ? "Approve and uninstall" : "Approve and re-initialize" : "Install and configure workers"}
         </button>
       </div>
     </form>
