@@ -1,0 +1,160 @@
+[
+  {
+    "rank": 0,
+    "world_size": 2,
+    "hostname": "pi05",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 144,
+    "optimizer_steps": 24,
+    "setup_s": 3.8218817860015406,
+    "cache_hydration_s": 0.9530631189991254,
+    "training_s": 33.660436940999716,
+    "evaluation_s": 8.440478150001582,
+    "train_loss": 5.525973737239838,
+    "gradient_collective_elapsed_sum_s": 32.491377367990935,
+    "gradient_collective_calls": 48,
+    "gradient_bucket_payload_bytes": 251910144,
+    "allreduce_4mib_median_s": 0.370805347998612,
+    "peak_rss_bytes": 567328768,
+    "mean_process_cpu_percent": 106.36716417910448,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 266666551,
+        "tx": 259763073
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {
+      "map50": 0.07599940360603342,
+      "map50_95": 0.03786946353176203,
+      "precision": 0.4573027242334959,
+      "recall": 0.10038075964857007,
+      "evaluation_samples": 32,
+      "inference_ms_per_image": 35.70853681247854,
+      "preprocessing_ms_per_image": 0.2158334061732603,
+      "postprocessing_ms_per_image": 79.19463634385693
+    },
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 0,
+        "seconds": 11.346324541000286,
+        "samples": 48,
+        "loss": 7.523764491081238,
+        "forward_s": 1.3842173609991733,
+        "backward_s": 9.491401143000985,
+        "data_loading_s": 0.3205633729994588
+      },
+      {
+        "epoch": 2,
+        "rank": 0,
+        "seconds": 11.131904528001542,
+        "samples": 48,
+        "loss": 6.336177289485931,
+        "forward_s": 1.3954175030012266,
+        "backward_s": 9.24779184599538,
+        "data_loading_s": 0.3349347099992883
+      },
+      {
+        "epoch": 3,
+        "rank": 0,
+        "seconds": 11.17344413399951,
+        "samples": 48,
+        "loss": 5.525973737239838,
+        "forward_s": 1.4208822240016161,
+        "backward_s": 9.262369286998364,
+        "data_loading_s": 0.3348587639975449
+      }
+    ]
+  },
+  {
+    "rank": 1,
+    "world_size": 2,
+    "hostname": "pi02",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 144,
+    "optimizer_steps": 24,
+    "setup_s": 3.8663637380013824,
+    "cache_hydration_s": 0.5705347410039394,
+    "training_s": 33.66013305600063,
+    "evaluation_s": null,
+    "train_loss": 5.062285423278809,
+    "gradient_collective_elapsed_sum_s": 31.58928014297271,
+    "gradient_collective_calls": 48,
+    "gradient_bucket_payload_bytes": 251910144,
+    "allreduce_4mib_median_s": 0.3707851439976366,
+    "peak_rss_bytes": 566493184,
+    "mean_process_cpu_percent": 96.77313432835821,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 268166351,
+        "tx": 258344899
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      },
+      "tailscale0": {
+        "rx": 0,
+        "tx": 0
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {},
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 1,
+        "seconds": 11.346915243004332,
+        "samples": 48,
+        "loss": 6.961191475391388,
+        "forward_s": 1.4448077389970422,
+        "backward_s": 9.457824999990407,
+        "data_loading_s": 0.3033245949918637
+      },
+      {
+        "epoch": 2,
+        "rank": 1,
+        "seconds": 11.13272211200092,
+        "samples": 48,
+        "loss": 6.02200186252594,
+        "forward_s": 1.3826258729968686,
+        "backward_s": 9.29501876100403,
+        "data_loading_s": 0.30595624201669125
+      },
+      {
+        "epoch": 3,
+        "rank": 1,
+        "seconds": 11.174299057005555,
+        "samples": 48,
+        "loss": 5.062285423278809,
+        "forward_s": 1.3776375630041002,
+        "backward_s": 9.352165776006586,
+        "data_loading_s": 0.3025859869958367
+      }
+    ]
+  }
+]

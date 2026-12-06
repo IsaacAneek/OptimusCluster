@@ -1,0 +1,237 @@
+[
+  {
+    "rank": 0,
+    "world_size": 3,
+    "hostname": "pi05",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 96,
+    "optimizer_steps": 24,
+    "setup_s": 5.492550233000657,
+    "cache_hydration_s": 0.6260885810006585,
+    "training_s": 38.942285529999936,
+    "evaluation_s": 6.687217630000305,
+    "train_loss": 6.465885877609253,
+    "gradient_collective_elapsed_sum_s": 44.55269114699695,
+    "gradient_collective_calls": 48,
+    "gradient_bucket_payload_bytes": 251910144,
+    "allreduce_4mib_median_s": 0.49343197099915415,
+    "peak_rss_bytes": 537149440,
+    "mean_process_cpu_percent": 75.15128205128205,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 355696929,
+        "tx": 347577312
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {
+      "map50": 0.051289491778574094,
+      "map50_95": 0.021775845478874782,
+      "precision": 0.5840968129707736,
+      "recall": 0.06037809934023014,
+      "evaluation_samples": 32,
+      "inference_ms_per_image": 36.99585465614064,
+      "preprocessing_ms_per_image": 0.2718228438425285,
+      "postprocessing_ms_per_image": 22.693803249921984
+    },
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 0,
+        "seconds": 13.114419765001003,
+        "samples": 32,
+        "loss": 7.136911392211914,
+        "forward_s": 1.1776584860017465,
+        "backward_s": 11.54489812599968,
+        "data_loading_s": 0.22380649200022162
+      },
+      {
+        "epoch": 2,
+        "rank": 0,
+        "seconds": 12.886188398999366,
+        "samples": 32,
+        "loss": 7.34871780872345,
+        "forward_s": 1.1089256139985082,
+        "backward_s": 11.391573153998252,
+        "data_loading_s": 0.21068596900113334
+      },
+      {
+        "epoch": 3,
+        "rank": 0,
+        "seconds": 12.934405436999441,
+        "samples": 32,
+        "loss": 6.465885877609253,
+        "forward_s": 1.1438098109974817,
+        "backward_s": 11.408808002996011,
+        "data_loading_s": 0.21029702499981795
+      }
+    ]
+  },
+  {
+    "rank": 1,
+    "world_size": 3,
+    "hostname": "pi02",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 96,
+    "optimizer_steps": 24,
+    "setup_s": 5.5511803240005975,
+    "cache_hydration_s": 2.0149051339976722,
+    "training_s": 38.94224237099843,
+    "evaluation_s": null,
+    "train_loss": 5.914159059524536,
+    "gradient_collective_elapsed_sum_s": 45.76931321500888,
+    "gradient_collective_calls": 48,
+    "gradient_bucket_payload_bytes": 251910144,
+    "allreduce_4mib_median_s": 0.493662797001889,
+    "peak_rss_bytes": 537690112,
+    "mean_process_cpu_percent": 63.63246753246754,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 357170074,
+        "tx": 344643557
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      },
+      "tailscale0": {
+        "rx": 536,
+        "tx": 548
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {},
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 1,
+        "seconds": 13.11437996099994,
+        "samples": 32,
+        "loss": 7.78280907869339,
+        "forward_s": 1.2260933730067336,
+        "backward_s": 11.550736518998747,
+        "data_loading_s": 0.1992474129947368
+      },
+      {
+        "epoch": 2,
+        "rank": 1,
+        "seconds": 12.886215689999517,
+        "samples": 32,
+        "loss": 6.807648122310638,
+        "forward_s": 1.2152746289939387,
+        "backward_s": 11.31569576599577,
+        "data_loading_s": 0.19972388600581326
+      },
+      {
+        "epoch": 3,
+        "rank": 1,
+        "seconds": 12.935273022994807,
+        "samples": 32,
+        "loss": 5.914159059524536,
+        "forward_s": 1.2340360550078913,
+        "backward_s": 11.337856499005284,
+        "data_loading_s": 0.20251196398749016
+      }
+    ]
+  },
+  {
+    "rank": 2,
+    "world_size": 3,
+    "hostname": "pi03",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 96,
+    "optimizer_steps": 24,
+    "setup_s": 5.433490891002293,
+    "cache_hydration_s": 1.0146890999967582,
+    "training_s": 38.942408086004434,
+    "evaluation_s": null,
+    "train_loss": 6.238177180290222,
+    "gradient_collective_elapsed_sum_s": 45.002600655017886,
+    "gradient_collective_calls": 48,
+    "gradient_bucket_payload_bytes": 251910144,
+    "allreduce_4mib_median_s": 0.49376107500575017,
+    "peak_rss_bytes": 536166400,
+    "mean_process_cpu_percent": 72.25974025974027,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 357257194,
+        "tx": 344646442
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      },
+      "tailscale0": {
+        "rx": 536,
+        "tx": 548
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {},
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 2,
+        "seconds": 13.114382234001823,
+        "samples": 32,
+        "loss": 7.460499346256256,
+        "forward_s": 1.2075918289992842,
+        "backward_s": 11.500932981012738,
+        "data_loading_s": 0.214963186015666
+      },
+      {
+        "epoch": 2,
+        "rank": 2,
+        "seconds": 12.886368549996405,
+        "samples": 32,
+        "loss": 6.513579487800598,
+        "forward_s": 1.1511983149976004,
+        "backward_s": 11.365627381004742,
+        "data_loading_s": 0.2042305009890697
+      },
+      {
+        "epoch": 3,
+        "rank": 2,
+        "seconds": 12.935152019999805,
+        "samples": 32,
+        "loss": 6.238177180290222,
+        "forward_s": 1.184813697997015,
+        "backward_s": 11.375167220001458,
+        "data_loading_s": 0.20876964499620954
+      }
+    ]
+  }
+]

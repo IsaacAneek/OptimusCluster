@@ -1,0 +1,7 @@
+vendor/
+data/
+artifacts/
+*.tar.gz
+__pycache__/
+results/**/model.pt
+results/**/raw/

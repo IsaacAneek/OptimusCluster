@@ -1,0 +1,83 @@
+[
+  {
+    "rank": 0,
+    "world_size": 1,
+    "hostname": "pi05",
+    "workload": "heavy_yolo11n",
+    "parameters": 2624080,
+    "train_samples": 96,
+    "samples_processed": 288,
+    "optimizer_steps": 24,
+    "setup_s": 2.1992934939989937,
+    "cache_hydration_s": 0.6538122849997308,
+    "training_s": 23.551086219000354,
+    "evaluation_s": 9.387358198000584,
+    "train_loss": 4.7111126482486725,
+    "gradient_collective_elapsed_sum_s": 0.0,
+    "gradient_collective_calls": 0,
+    "gradient_bucket_payload_bytes": 0,
+    "allreduce_4mib_median_s": null,
+    "peak_rss_bytes": 654344192,
+    "mean_process_cpu_percent": 367.7326086956522,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 48769,
+        "tx": 73060
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {
+      "map50": 0.057285513576748624,
+      "map50_95": 0.02950704172579276,
+      "precision": 0.6914577466344979,
+      "recall": 0.040738559291782675,
+      "evaluation_samples": 32,
+      "inference_ms_per_image": 36.93401575003463,
+      "preprocessing_ms_per_image": 0.27548487491912965,
+      "postprocessing_ms_per_image": 65.07093009366827
+    },
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 0,
+        "seconds": 7.880935873999988,
+        "samples": 96,
+        "loss": 6.840167999267578,
+        "forward_s": 2.6068557889993826,
+        "backward_s": 4.507263919005709,
+        "data_loading_s": 0.6012562440009788
+      },
+      {
+        "epoch": 2,
+        "rank": 0,
+        "seconds": 7.8242427589993895,
+        "samples": 96,
+        "loss": 5.5977314710617065,
+        "forward_s": 2.597716110001784,
+        "backward_s": 4.447854713997003,
+        "data_loading_s": 0.6046362730048713
+      },
+      {
+        "epoch": 3,
+        "rank": 0,
+        "seconds": 7.839482213999872,
+        "samples": 96,
+        "loss": 4.7111126482486725,
+        "forward_s": 2.6110716729981505,
+        "backward_s": 4.466849673997785,
+        "data_loading_s": 0.5960336640000605
+      }
+    ]
+  }
+]

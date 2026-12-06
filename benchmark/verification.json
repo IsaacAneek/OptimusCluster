@@ -1,0 +1,12 @@
+{
+  "final_cases": 9,
+  "completed": 9,
+  "distinct_rank_and_host_counts": true,
+  "sample_and_optimizer_counts": true,
+  "scaling_formulas": true,
+  "final_model_artifacts": true,
+  "final_workers_idle": true,
+  "rank_assignments_and_scores_present": true,
+  "recovered_wall_timing_marked": true,
+  "plots_generated": true
+}

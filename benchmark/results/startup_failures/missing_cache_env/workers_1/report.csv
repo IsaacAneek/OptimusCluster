@@ -1,0 +1,13 @@
+workload,workers,job_id,status,started_utc,epochs,global_batch_size,lr,threads_per_worker,accuracy,top5_accuracy,precision,recall,f1,map50,map50_95,training_s,end_to_end_s,train_loss,validation_loss,samples_per_second,speedup,scaling_efficiency,error
+nano_lr,1,bench-nano_lr-n1-20261205T211752Z,FAILED,2026-12-05T21:17:52.167494+00:00,30,30,0.03,4,,,,,,,,,4.237605927002733,,,,,,"Rank 0 on pi05.local failed: Process exited with code 1
+--- last lines of bench-nano_lr-n1-20261205T211752Z_rank0.log ---
+Traceback (most recent call last):
+  File ""<frozen runpy>"", line 198, in _run_module_as_main
+  File ""<frozen runpy>"", line 88, in _run_code
+  File ""/opt/optimus/code/benchmark/worker.py"", line 146, in <module>
+    main()
+  File ""/opt/optimus/code/benchmark/worker.py"", line 43, in main
+    root = Path(CacheManager(cache_dir=os.environ['OPTIMUS_CACHE_DIR']).sync_dataset(
+                                       ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File ""<frozen os>"", line 679, in __getitem__
+KeyError: 'OPTIMUS_CACHE_DIR'"

@@ -1,0 +1,109 @@
+[
+  {
+    "observed_utc": "2026-12-05T22:02:36.680883+00:00",
+    "hostname": "pi05",
+    "board": "Raspberry Pi 5 Model B Rev 1.0",
+    "architecture": "aarch64",
+    "os": "Linux-6.12.25+rpt-rpi-2712-aarch64-with-glibc2.36",
+    "logical_cpus": 4,
+    "ram_bytes": 8442920960,
+    "cpu_freq_mhz": {
+      "current": 2400.0,
+      "min": 1500.0,
+      "max": 2400.0
+    },
+    "link_mbps": {
+      "lo": 0,
+      "eth0": 100,
+      "wlan0": 0
+    },
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "python": "3.11.2",
+    "benchmark_packages": {
+      "numpy": "2.4.6",
+      "ultralytics": "8.3.235",
+      "opencv-python-headless": "5.1.0.95",
+      "scipy": "1.16.3",
+      "matplotlib": "3.10.7",
+      "polars": "1.35.2"
+    },
+    "throttled_after_benchmark": "throttled=0x0",
+    "installed_source_sha256": {
+      "CacheManager": "29230fbe2580befacbd83b33d08df803b64ce42360e8e942bc9183866f7a0a80",
+      "TrainingExecutor": "1dca8da82896fdf080d3601b939a645f6ee26b2569a961204f31058d851178d6"
+    }
+  },
+  {
+    "observed_utc": "2026-12-05T22:02:40.654628+00:00",
+    "hostname": "pi02",
+    "board": "Raspberry Pi 5 Model B Rev 1.0",
+    "architecture": "aarch64",
+    "os": "Linux-6.12.25+rpt-rpi-2712-aarch64-with-glibc2.36",
+    "logical_cpus": 4,
+    "ram_bytes": 8455372800,
+    "cpu_freq_mhz": {
+      "current": 2400.0,
+      "min": 1500.0,
+      "max": 2400.0
+    },
+    "link_mbps": {
+      "lo": 0,
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "python": "3.11.2",
+    "benchmark_packages": {
+      "numpy": "2.4.6",
+      "ultralytics": "8.3.235",
+      "opencv-python-headless": "5.1.0.95",
+      "scipy": "1.16.3",
+      "matplotlib": "3.10.7",
+      "polars": "1.35.2"
+    },
+    "throttled_after_benchmark": "throttled=0x0",
+    "installed_source_sha256": {
+      "CacheManager": "259eb914481d4c98f77c9f0fe2a633859fffe8f9fa2db7f25ae7cd78e7217616",
+      "TrainingExecutor": "08c5a0b86cd04daa4384095879a8496ee64b0128aa71ecfc1c844e76f05a701b"
+    }
+  },
+  {
+    "observed_utc": "2026-12-05T22:02:44.837141+00:00",
+    "hostname": "pi03",
+    "board": "Raspberry Pi 5 Model B Rev 1.0",
+    "architecture": "aarch64",
+    "os": "Linux-6.12.25+rpt-rpi-2712-aarch64-with-glibc2.36",
+    "logical_cpus": 4,
+    "ram_bytes": 8442920960,
+    "cpu_freq_mhz": {
+      "current": 2400.0,
+      "min": 1500.0,
+      "max": 2400.0
+    },
+    "link_mbps": {
+      "lo": 0,
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "torch": "2.15.0+cpu",
+    "torchvision": "0.29.2+cpu",
+    "python": "3.11.2",
+    "benchmark_packages": {
+      "numpy": "2.4.6",
+      "ultralytics": "8.3.235",
+      "opencv-python-headless": "5.1.0.95",
+      "scipy": "1.16.3",
+      "matplotlib": "3.10.7",
+      "polars": "1.35.2"
+    },
+    "throttled_after_benchmark": "throttled=0x0",
+    "installed_source_sha256": {
+      "CacheManager": "259eb914481d4c98f77c9f0fe2a633859fffe8f9fa2db7f25ae7cd78e7217616",
+      "TrainingExecutor": "08c5a0b86cd04daa4384095879a8496ee64b0128aa71ecfc1c844e76f05a701b"
+    }
+  }
+]

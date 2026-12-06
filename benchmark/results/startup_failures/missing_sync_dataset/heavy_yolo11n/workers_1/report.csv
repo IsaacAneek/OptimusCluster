@@ -1,0 +1,12 @@
+workload,workers,job_id,status,started_utc,epochs,global_batch_size,lr,threads_per_worker,accuracy,top5_accuracy,precision,recall,f1,map50,map50_95,training_s,end_to_end_s,train_loss,validation_loss,samples_per_second,speedup,scaling_efficiency,error
+heavy_yolo11n,1,bench-heavy_yolo11n-n1-20261205T211923Z,FAILED,2026-12-05T21:19:23.727469+00:00,3,12,0.001,4,,,,,,,,,3.2680719190029777,,,,,,"Rank 0 on pi05.local failed: Process exited with code 1
+--- last lines of bench-heavy_yolo11n-n1-20261205T211923Z_rank0.log ---
+Traceback (most recent call last):
+  File ""<frozen runpy>"", line 198, in _run_module_as_main
+  File ""<frozen runpy>"", line 88, in _run_code
+  File ""/opt/optimus/code/benchmark/worker.py"", line 146, in <module>
+    main()
+  File ""/opt/optimus/code/benchmark/worker.py"", line 43, in main
+    root = Path(CacheManager(cache_dir=os.environ.get('OPTIMUS_CACHE_DIR', '/opt/optimus/cache')).sync_dataset(
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'CacheManager' object has no attribute 'sync_dataset'"

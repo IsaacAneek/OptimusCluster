@@ -1,0 +1,156 @@
+[
+  {
+    "rank": 0,
+    "world_size": 2,
+    "hostname": "pi05",
+    "workload": "medium_resnet18",
+    "parameters": 11181642,
+    "train_samples": 600,
+    "samples_processed": 900,
+    "optimizer_steps": 150,
+    "setup_s": 27.847071537000375,
+    "cache_hydration_s": 0.021091131000503083,
+    "training_s": 626.7822163539986,
+    "evaluation_s": 1.2166946840006858,
+    "train_loss": 1.8082196056842803,
+    "gradient_collective_elapsed_sum_s": 1245.022550047972,
+    "gradient_collective_calls": 448,
+    "gradient_bucket_payload_bytes": 6708985200,
+    "allreduce_4mib_median_s": 0.3710198280004988,
+    "peak_rss_bytes": 655556608,
+    "mean_process_cpu_percent": 46.58738019169329,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 7098023563,
+        "tx": 6880422816
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {
+      "accuracy": 0.34,
+      "top5_accuracy": 0.83,
+      "validation_loss": 2.460043649673462,
+      "evaluation_samples": 300
+    },
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 0,
+        "seconds": 209.15517667200038,
+        "samples": 300,
+        "loss": 2.2816042137145995,
+        "forward_s": 2.344053743992845,
+        "backward_s": 202.69536786899153,
+        "data_loading_s": 0.02072587699512951
+      },
+      {
+        "epoch": 2,
+        "rank": 0,
+        "seconds": 208.79337697400115,
+        "samples": 300,
+        "loss": 2.005260021686554,
+        "forward_s": 2.3475852890005626,
+        "backward_s": 202.27100364499893,
+        "data_loading_s": 0.020472160000281292
+      },
+      {
+        "epoch": 3,
+        "rank": 0,
+        "seconds": 208.8311109369988,
+        "samples": 300,
+        "loss": 1.8082196056842803,
+        "forward_s": 2.3204481539996777,
+        "backward_s": 202.33242035299554,
+        "data_loading_s": 0.017747560998031986
+      }
+    ]
+  },
+  {
+    "rank": 1,
+    "world_size": 2,
+    "hostname": "pi02",
+    "workload": "medium_resnet18",
+    "parameters": 11181642,
+    "train_samples": 600,
+    "samples_processed": 900,
+    "optimizer_steps": 150,
+    "setup_s": 27.80986846700398,
+    "cache_hydration_s": 22.134476482999162,
+    "training_s": 626.7844843589992,
+    "evaluation_s": null,
+    "train_loss": 1.9213029861450195,
+    "gradient_collective_elapsed_sum_s": 1257.9471001590355,
+    "gradient_collective_calls": 448,
+    "gradient_bucket_payload_bytes": 6708985200,
+    "allreduce_4mib_median_s": 0.37091142300050706,
+    "peak_rss_bytes": 647233536,
+    "mean_process_cpu_percent": 39.30447284345048,
+    "nic_bytes": {
+      "eth0": {
+        "rx": 7103352536,
+        "tx": 6875975083
+      },
+      "wlan0": {
+        "rx": 0,
+        "tx": 0
+      },
+      "tailscale0": {
+        "rx": 1608,
+        "tx": 1644
+      }
+    },
+    "nic_link_mbps": {
+      "eth0": 100,
+      "wlan0": 0,
+      "tailscale0": 0
+    },
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "python": "3.11.2"
+    },
+    "metrics": {},
+    "epochs": [
+      {
+        "epoch": 1,
+        "rank": 1,
+        "seconds": 209.1550696849954,
+        "samples": 300,
+        "loss": 2.3623483276367185,
+        "forward_s": 3.377865100017516,
+        "backward_s": 202.58355010201194,
+        "data_loading_s": 0.01924707998841768
+      },
+      {
+        "epoch": 2,
+        "rank": 1,
+        "seconds": 208.7940554539964,
+        "samples": 300,
+        "loss": 2.1206189441680907,
+        "forward_s": 3.4311909719908726,
+        "backward_s": 202.13115525602188,
+        "data_loading_s": 0.01936928900249768
+      },
+      {
+        "epoch": 3,
+        "rank": 1,
+        "seconds": 208.83297761799622,
+        "samples": 300,
+        "loss": 1.9213029861450195,
+        "forward_s": 3.425186341024528,
+        "backward_s": 202.15696495801967,
+        "data_loading_s": 0.01676647399290232
+      }
+    ]
+  }
+]
